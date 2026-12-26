@@ -1,0 +1,446 @@
+import { decodeBase64Utf8, isRecord, parseNodeDisplayName, safeDecodeURIComponent } from './encoding.js';
+import { firstPortInList, isHysteria2Protocol, normalizePortList, readHysteria2Ports } from './hysteria2.js';
+export const LOCAL_PROXY_TYPES = new Set([
+    'direct',
+    'reject',
+    'reject-drop',
+    'block',
+    'dns',
+    'selector',
+    'select',
+    'urltest',
+    'url-test',
+    'fallback',
+    'load-balance',
+    'compatible',
+    'pass'
+]);
+/**
+ * Protocols that subconverter-ng 0.16.0 defaulted to `udp: true`,
+ * whereas subconverter-ng 0.18.0/0.19.0 omit `udp` when not explicitly declared in the share link.
+ */
+export const UDP_DEFAULT_PROTOCOLS = new Set([
+    'ss',
+    'ssr',
+    'vmess',
+    'vless',
+    'trojan',
+    'anytls'
+]);
+const TLS_PROTOCOLS = new Set([
+    'trojan',
+    'anytls',
+    'hysteria',
+    'hysteria2',
+    'tuic',
+    'https'
+]);
+const VALID_IP_VERSIONS = new Set([
+    'dual',
+    'ipv4',
+    'ipv6',
+    'ipv4-prefer',
+    'ipv6-prefer'
+]);
+const PROTOCOL_ALIASES = {
+    hy2: 'hysteria2',
+    shadowsocks: 'ss',
+    https: 'http',
+    socks: 'socks5'
+};
+export function normalizeProtocolType(type) {
+    const lower = type.trim().toLowerCase();
+    return Object.hasOwn(PROTOCOL_ALIASES, lower) ? PROTOCOL_ALIASES[lower] : lower;
+}
+export function normalizeHost(host) {
+    const cleaned = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!cleaned)
+        return '';
+    if (!cleaned.includes(':')) {
+        return cleaned.replace(/\.$/, '');
+    }
+    try {
+        return new URL(`http://[${cleaned}]`).hostname.replace(/^\[|\]$/g, '');
+    }
+    catch {
+        return cleaned;
+    }
+}
+export function isValidPort(port) {
+    if (!/^\d{1,5}$/.test(port))
+        return false;
+    const numeric = Number(port);
+    return Number.isInteger(numeric) && numeric >= 1 && numeric <= 65535;
+}
+export function parseBooleanSetting(value, allowYesNoOnOff = false) {
+    if (typeof value === 'boolean')
+        return value;
+    if (typeof value === 'number') {
+        if (value === 1)
+            return true;
+        if (value === 0)
+            return false;
+        return undefined;
+    }
+    if (typeof value !== 'string')
+        return undefined;
+    const text = value.trim().toLowerCase();
+    if (text === '1' || text === 'true' || (allowYesNoOnOff && (text === 'on' || text === 'yes'))) {
+        return true;
+    }
+    if (text === '0' || text === 'false' || text === 'off' || text === 'no') {
+        return false;
+    }
+    return undefined;
+}
+function readFirstValidBoolean(source, keys, allowYesNoOnOff) {
+    for (const key of keys) {
+        if (source instanceof URLSearchParams) {
+            for (const value of source.getAll(key)) {
+                const parsed = parseBooleanSetting(value, allowYesNoOnOff);
+                if (parsed !== undefined)
+                    return parsed;
+            }
+        }
+        else if (Object.hasOwn(source, key)) {
+            const parsed = parseBooleanSetting(source[key], allowYesNoOnOff);
+            if (parsed !== undefined)
+                return parsed;
+        }
+    }
+    return undefined;
+}
+function readFirstSetting(source, keys) {
+    for (const key of keys) {
+        if (source instanceof URLSearchParams) {
+            const value = source.get(key);
+            if (value !== null)
+                return value;
+        }
+        else if (Object.hasOwn(source, key) && source[key] !== undefined && source[key] !== null) {
+            return source[key];
+        }
+    }
+    return undefined;
+}
+function parseIpVersion(value) {
+    if (typeof value !== 'string')
+        return undefined;
+    const normalized = value.trim().toLowerCase();
+    return VALID_IP_VERSIONS.has(normalized) ? normalized : undefined;
+}
+/**
+ * Parses Hysteria2 hop-interval values into whole-second Mihomo strings:
+ * e.g. `17`, `17s`, `15-30`, `15s-30s`, `0`.
+ */
+export function parseHysteria2HopInterval(value) {
+    const match = /^(\d+)s?(?:\s*-\s*(\d+)s?)?$/i.exec(value?.trim() ?? '');
+    if (!match)
+        return undefined;
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    // Mihomo stores hop-interval as a Go duration (int64 nanoseconds, max ~9.22e9 s).
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end > 9_223_372_036) {
+        return undefined;
+    }
+    return match[2] === undefined ? String(start) : `${start}-${end}`;
+}
+/**
+ * Parses Hysteria2 bandwidth values (`up`/`down`) and converts fractional rates
+ * (e.g. `1.5 Gbps`, `0.5`) to equivalent integer units that Mihomo accepts (`1500 Mbps`, `500 Kbps`).
+ */
+export function parseHysteria2Bandwidth(value) {
+    const match = /^(\d{1,19})(?:\.(\d{1,12}))?\s*(?:([KMGT]?)(b|B)ps)?$/i.exec(value?.trim() ?? '');
+    if (!match)
+        return undefined;
+    const prefixes = ['', 'K', 'M', 'G', 'T'];
+    const unitChar = match[4] === undefined ? 'M' : (match[3] ?? '').toUpperCase();
+    let unit = prefixes.indexOf(unitChar);
+    if (unit < 0)
+        return undefined;
+    const fraction = (match[2] ?? '').replace(/0+$/, '');
+    const steps = Math.ceil(fraction.length / 3);
+    if (steps > unit)
+        return undefined;
+    unit -= steps;
+    const amount = BigInt((match[1] ?? '0') + fraction.padEnd(steps * 3, '0'));
+    if (amount * 1000n ** BigInt(unit) > (1n << 64n) - 1n)
+        return undefined;
+    if (!fraction && !match[4])
+        return amount.toString();
+    return `${amount.toString()} ${prefixes[unit]}${match[4] ?? 'b'}ps`;
+}
+function parseEchOptions(uri) {
+    // URLSearchParams decodes '+' as space; accept both literal '+' and '%2B'.
+    const value = uri.searchParams.get('ech')?.replaceAll(' ', '+');
+    if (!value)
+        return undefined;
+    const doh = /^(?:([^+]+)\+)?(https:\/\/.+)$/i.exec(value);
+    if (doh) {
+        const name = (doh[1] || uri.searchParams.get('sni') || uri.hostname)
+            .toLowerCase()
+            .replace(/\.$/, '');
+        if (name.length > 253 || !/^[a-z\d_-]{1,63}(?:\.[a-z\d_-]{1,63})*$/.test(name)) {
+            return undefined;
+        }
+        try {
+            const resolver = new URL(doh[2]);
+            if (resolver.protocol !== 'https:' || resolver.username || resolver.password || resolver.hash) {
+                return undefined;
+            }
+            return { enable: true, 'query-server-name': name };
+        }
+        catch {
+            return undefined;
+        }
+    }
+    try {
+        const bytes = atob(value);
+        const length = (bytes.charCodeAt(0) << 8) | bytes.charCodeAt(1);
+        if (bytes.length >= 6 && length === bytes.length - 2) {
+            return { enable: true, config: btoa(bytes) };
+        }
+    }
+    catch {
+        // Unrecognized ECH format: leave to converter.
+    }
+    return undefined;
+}
+function extractCommonParameters(source, tls) {
+    const udp = readFirstValidBoolean(source, ['udp', 'udp-relay'], true);
+    const skipVerify = tls
+        ? readFirstValidBoolean(source, ['insecure', 'allowInsecure', 'skip-cert-verify', 'skip_cert_verify'], false)
+        : undefined;
+    const ipRaw = readFirstSetting(source, ['ip-version', 'ip_version', 'ipVersion']);
+    const ipVersion = parseIpVersion(ipRaw);
+    return {
+        ...(udp !== undefined ? { udp } : {}),
+        ...(skipVerify !== undefined ? { skipVerify } : {}),
+        ...(ipVersion !== undefined ? { ipVersion } : {})
+    };
+}
+/**
+ * Parses a single share link into connection identity fields and recoverable Clash parameters.
+ * Returns `undefined` when the link cannot be parsed or verified locally.
+ */
+export function parseSourceConnection(rawLine) {
+    const line = rawLine.trim();
+    if (!line)
+        return undefined;
+    try {
+        if (/^vmess:\/\//i.test(line)) {
+            const encoded = line.slice('vmess://'.length).split('#', 1)[0] ?? '';
+            const json = JSON.parse(decodeBase64Utf8(encoded));
+            if (!isRecord(json))
+                return undefined;
+            const portStr = String(json.port ?? '').trim();
+            if (typeof json.add !== 'string'
+                || typeof json.id !== 'string'
+                || !json.id.trim()
+                || !isValidPort(portStr)) {
+                return undefined;
+            }
+            const server = normalizeHost(json.add);
+            if (!server)
+                return undefined;
+            const tls = json.tls === 'tls' || json.tls === true;
+            return {
+                type: 'vmess',
+                server,
+                port: String(Number(portStr)),
+                credential: json.id.toLowerCase(),
+                name: String(json.ps ?? ''),
+                ...extractCommonParameters(json, tls)
+            };
+        }
+        if (/^ssr:\/\//i.test(line)) {
+            const encoded = line.slice('ssr://'.length).split('#', 1)[0] ?? '';
+            const decoded = decodeBase64Utf8(encoded);
+            const separator = decoded.indexOf('/?');
+            const connection = separator < 0 ? decoded : decoded.slice(0, separator);
+            const query = separator < 0 ? '' : decoded.slice(separator + 2);
+            const parts = /^(.*):(\d+):([^:]+):([^:]+):([^:]+):([^:]+)$/.exec(connection);
+            if (!parts || !isValidPort(parts[2]))
+                return undefined;
+            const server = normalizeHost(parts[1]);
+            if (!server)
+                return undefined;
+            const params = new URLSearchParams(query);
+            const remarks = params.get('remarks');
+            let name = parseNodeDisplayName(line, '');
+            if (remarks) {
+                try {
+                    name = decodeBase64Utf8(remarks);
+                }
+                catch {
+                    // Keep fallback display name.
+                }
+            }
+            return {
+                type: 'ssr',
+                server,
+                port: String(Number(parts[2])),
+                credential: `${parts[4].toLowerCase()}\0${decodeBase64Utf8(parts[6])}`,
+                name,
+                ...extractCommonParameters(params, false)
+            };
+        }
+        const core = line.split('#', 1)[0] ?? '';
+        const isLegacySs = /^ss:\/\//i.test(line) && !core.includes('@');
+        const decodedLegacySs = isLegacySs ? decodeBase64Utf8(core.slice('ss://'.length)) : undefined;
+        const legacySeparator = decodedLegacySs?.lastIndexOf('@') ?? -1;
+        if (isLegacySs && legacySeparator < 1)
+            return undefined;
+        const uri = new URL(isLegacySs ? `ss://${decodedLegacySs.slice(legacySeparator + 1)}` : line);
+        const protocol = uri.protocol.slice(0, -1).toLowerCase();
+        const type = normalizeProtocolType(protocol);
+        if (!type || LOCAL_PROXY_TYPES.has(type))
+            return undefined;
+        const server = normalizeHost(uri.hostname);
+        if (!server)
+            return undefined;
+        const security = (uri.searchParams.get('security') ?? uri.searchParams.get('tls') ?? '').toLowerCase();
+        const tls = TLS_PROTOCOLS.has(type) || protocol === 'https' || ['tls', '1', 'true'].includes(security);
+        const port = uri.port || (tls ? '443' : protocol === 'http' ? '80' : '');
+        if (!isValidPort(port))
+            return undefined;
+        const user = safeDecodeURIComponent(uri.username);
+        const password = safeDecodeURIComponent(uri.password);
+        let ssAuth;
+        if (type === 'ss') {
+            ssAuth = isLegacySs
+                ? decodedLegacySs.slice(0, legacySeparator)
+                : uri.password
+                    ? `${user}:${password}`
+                    : decodeBase64Utf8(user);
+            if (ssAuth.indexOf(':') < 1)
+                return undefined;
+        }
+        const credential = ssAuth !== undefined
+            ? `${ssAuth.slice(0, ssAuth.indexOf(':')).toLowerCase()}\0${ssAuth.slice(ssAuth.indexOf(':') + 1)}`
+            : type === 'hysteria'
+                ? (uri.searchParams.get('auth') || user)
+                : type === 'vless' || type === 'vmess'
+                    ? user.toLowerCase()
+                    : type === 'tuic'
+                        ? `${user.toLowerCase()}\0${password}`
+                        : type === 'http' || type === 'socks5'
+                            ? `${user}\0${password}`
+                            : password ? `${user}:${password}` : user;
+        if ((type === 'vless' || type === 'trojan' || type === 'anytls' || type === 'hysteria2' || type === 'hysteria')
+            && !credential) {
+            return undefined;
+        }
+        const common = extractCommonParameters(uri.searchParams, tls);
+        let hysteria2Ports;
+        let hysteria2Pin;
+        let hysteria2HopInterval;
+        let hysteria2Up;
+        let hysteria2Down;
+        if (isHysteria2Protocol(type)) {
+            hysteria2Ports = readHysteria2Ports(uri);
+            const pins = uri.searchParams.getAll('pinSHA256');
+            if (pins.length === 1 && /^[a-f0-9]{64}$/i.test(pins[0])) {
+                hysteria2Pin = pins[0];
+            }
+            const query = uri.searchParams;
+            const interval = parseHysteria2HopInterval(query.get('hop-interval') ?? query.get('hopInterval') ?? query.get('hop_interval'));
+            if (interval !== undefined) {
+                hysteria2HopInterval = interval;
+            }
+            hysteria2Up = parseHysteria2Bandwidth(query.get('up') ?? query.get('upmbps') ?? query.get('up_mbps'));
+            hysteria2Down = parseHysteria2Bandwidth(query.get('down') ?? query.get('downmbps') ?? query.get('down_mbps'));
+        }
+        const echOpts = (type === 'vless' || type === 'trojan') ? parseEchOptions(uri) : undefined;
+        return {
+            type,
+            server,
+            port: String(Number(port)),
+            credential,
+            name: parseNodeDisplayName(line, ''),
+            ...common,
+            ...(hysteria2Ports !== undefined ? { hysteria2Ports } : {}),
+            ...(hysteria2Pin !== undefined ? { hysteria2Pin } : {}),
+            ...(hysteria2HopInterval !== undefined ? { hysteria2HopInterval } : {}),
+            ...(hysteria2Up !== undefined ? { hysteria2Up } : {}),
+            ...(hysteria2Down !== undefined ? { hysteria2Down } : {}),
+            ...(echOpts !== undefined ? { echOpts } : {})
+        };
+    }
+    catch {
+        return undefined;
+    }
+}
+export function extractConvertedProxyConnection(proxy) {
+    const type = normalizeProtocolType(String(proxy.type ?? ''));
+    if (!type || LOCAL_PROXY_TYPES.has(type) || typeof proxy.server !== 'string')
+        return null;
+    let port = proxy.port !== undefined && proxy.port !== null ? String(proxy.port) : '';
+    if (!port && isHysteria2Protocol(type)) {
+        const normalized = normalizePortList(proxy.ports);
+        if (normalized) {
+            port = String(firstPortInList(normalized));
+        }
+    }
+    if (!isValidPort(port))
+        return null;
+    const server = normalizeHost(proxy.server);
+    if (!server)
+        return null;
+    return {
+        type,
+        server,
+        port: String(Number(port)),
+        name: String(proxy.name ?? ''),
+        credential: extractConvertedProxyCredential(type, proxy)
+    };
+}
+function extractConvertedProxyCredential(type, proxy) {
+    if (type === 'ss' || type === 'ssr') {
+        return `${String(proxy.cipher ?? '').toLowerCase()}\0${String(proxy.password ?? '')}`;
+    }
+    if (type === 'vless' || type === 'vmess') {
+        return String(proxy.uuid ?? proxy.username ?? proxy.password ?? '').toLowerCase();
+    }
+    if (type === 'tuic') {
+        return `${String(proxy.uuid ?? '').toLowerCase()}\0${String(proxy.password ?? '')}`;
+    }
+    if (type === 'http' || type === 'socks5') {
+        return `${String(proxy.username ?? '')}\0${String(proxy.password ?? '')}`;
+    }
+    if (type === 'hysteria') {
+        return String(proxy['auth-str'] ?? proxy.auth_str ?? proxy.auth ?? proxy.password ?? '');
+    }
+    return String(proxy.password ?? proxy['auth-str'] ?? proxy.auth_str ?? proxy.auth ?? '');
+}
+export function connectionIdentityKey(node) {
+    return JSON.stringify([node.type, node.server, Number(node.port), node.credential]);
+}
+export function diffConnectionIdentity(expected, actual) {
+    const fields = [];
+    if (expected.type !== actual.type)
+        fields.push('protocol');
+    if (expected.server !== actual.server)
+        fields.push('server');
+    if (Number(expected.port) !== Number(actual.port))
+        fields.push('port');
+    if (expected.credential !== actual.credential)
+        fields.push('credentials');
+    return fields;
+}
+export function describeUnverifiedSourceLine(line) {
+    const protocol = /^[a-z\d+.-]{1,32}(?=:\/\/)/i.exec(line)?.[0]?.toUpperCase() ?? '未知协议';
+    if (protocol === 'VLESS') {
+        try {
+            const url = new URL(line);
+            if (url.searchParams.get('security') === 'reality' && !url.port) {
+                return 'VLESS Reality 缺少明确端口，请填写线路实际使用的端口';
+            }
+        }
+        catch {
+            // Fall through to generic message.
+        }
+    }
+    return `${protocol} 分享链接暂无法核对，请检查端口和链接写法，或重新导出线路`;
+}
+//# sourceMappingURL=source.js.map

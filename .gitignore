@@ -1,0 +1,4 @@
+node_modules/
+.cache/
+*.tsbuildinfo
+# Note: dist/ is intentionally tracked so GitHub tag installs work even under `npm ci --ignore-scripts` and Cloudflare Workers Builds.
