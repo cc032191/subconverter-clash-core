@@ -123,4 +123,14 @@ describe('encoding and source parsing edge cases', () => {
     }
     expect(parseSourceConnection('trojan://secret@a.invalid:443?insecure=1&allowInsecure=true#T')?.skipVerify).toBe(true);
   });
+
+  it('parses both continuous and colon-separated Hysteria2 pinSHA256 fingerprints and ignores malformed values', () => {
+    const continuous = 'A1'.repeat(32);
+    const colonSeparated = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':');
+    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${continuous}#H1`)?.hysteria2Pin).toBe(continuous);
+    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${colonSeparated}#H2`)?.hysteria2Pin).toBe(colonSeparated);
+    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${encodeURIComponent(colonSeparated)}#H3`)?.hysteria2Pin).toBe(colonSeparated);
+    expect(parseSourceConnection('hy2://pw@a.invalid:443/?pinSHA256=A1:B2:C3#BadShort')?.hysteria2Pin).toBeUndefined();
+    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${colonSeparated}:FF#BadLong`)?.hysteria2Pin).toBeUndefined();
+  });
 });

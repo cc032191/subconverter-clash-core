@@ -35,7 +35,7 @@ npm run verify   # typecheck + unit tests + build dist/
 ```json
 {
   "dependencies": {
-    "subconverter-clash-core": "github:<owner>/subconverter-clash-core#v1.0.1"
+    "subconverter-clash-core": "github:<owner>/subconverter-clash-core#v1.0.2"
   }
 }
 ```

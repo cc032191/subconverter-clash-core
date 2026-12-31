@@ -8,7 +8,7 @@ import { connectionIdentityKey, describeUnverifiedSourceLine, diffConnectionIden
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export const CLASH_RENDERER_VERSION = 2;
+export const CLASH_RENDERER_VERSION = 3;
 const CLASH_BUILTINS = new Set([
     'DIRECT',
     'REJECT',

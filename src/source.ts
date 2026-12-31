@@ -395,7 +395,7 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
     if (isHysteria2Protocol(type)) {
       hysteria2Ports = readHysteria2Ports(uri);
       const pins = uri.searchParams.getAll('pinSHA256');
-      if (pins.length === 1 && /^[a-f0-9]{64}$/i.test(pins[0]!)) {
+      if (pins.length === 1 && /^(?:[a-f0-9]{64}|[a-f0-9]{2}(?::[a-f0-9]{2}){31})$/i.test(pins[0]!)) {
         hysteria2Pin = pins[0];
       }
       const query = uri.searchParams;
@@ -464,7 +464,7 @@ function extractConvertedProxyCredential(type: string, proxy: Record<string, unk
     return `${String(proxy.cipher ?? '').toLowerCase()}\0${String(proxy.password ?? '')}`;
   }
   if (type === 'vless' || type === 'vmess') {
-    return String(proxy.uuid ?? proxy.username ?? proxy.password ?? '').toLowerCase();
+    return String(proxy.uuid ?? '').toLowerCase();
   }
   if (type === 'tuic') {
     return `${String(proxy.uuid ?? '').toLowerCase()}\0${String(proxy.password ?? '')}`;
@@ -473,9 +473,12 @@ function extractConvertedProxyCredential(type: string, proxy: Record<string, unk
     return `${String(proxy.username ?? '')}\0${String(proxy.password ?? '')}`;
   }
   if (type === 'hysteria') {
-    return String(proxy['auth-str'] ?? proxy.auth_str ?? proxy.auth ?? proxy.password ?? '');
+    return String(proxy['auth-str'] ?? proxy.auth_str ?? '');
   }
-  return String(proxy.password ?? proxy['auth-str'] ?? proxy.auth_str ?? proxy.auth ?? '');
+  if (isHysteria2Protocol(type)) {
+    return String(proxy.password ?? proxy.auth ?? '');
+  }
+  return String(proxy.password ?? '');
 }
 
 export function connectionIdentityKey(node: Pick<ParsedSourceConnection, 'type' | 'server' | 'port' | 'credential'>): string {

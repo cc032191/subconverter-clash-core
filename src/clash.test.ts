@@ -697,4 +697,46 @@ rules:
     expect(parsed['proxy-groups'][0].proxies).toEqual(['全新名称（2）', '全新名称']);
     expect(parsed.rules).toEqual(['MATCH,全新名称（2）']);
   });
+
+  it('restores colon-separated Hysteria2 pinSHA256 and rejects VLESS/VMess proxies missing uuid', () => {
+    const colonPin = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':');
+    const hy2Link = `hy2://${secret}@${server}:${port}/?insecure=1&pinSHA256=${colonPin}#Hy2Colon`;
+    const hy2Out = convertSingle(hy2Link, ([marked]) =>
+      stringifyYaml({
+        proxies: [{ name: readMarkedName(marked!), type: 'hysteria2', server, port, password: secret }],
+        'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [readMarkedName(marked!)] }],
+        rules: ['MATCH,Proxy']
+      })
+    );
+    expect(parseYaml(hy2Out.body).proxies[0]).toMatchObject({
+      name: 'Hy2Colon',
+      fingerprint: colonPin,
+      'skip-cert-verify': true
+    });
+
+    const vlessLink = `vless://${uuid}@${server}:${port}#VlessBadCred`;
+    const vmessLink = `vmess://${encodeBase64Utf8(JSON.stringify({ v: '2', ps: 'VmessBadCred', add: server, port, id: uuid }))}`;
+    for (const [link, type, wrongField] of [
+      [vlessLink, 'vless', 'password'],
+      [vlessLink, 'vless', 'username'],
+      [vmessLink, 'vmess', 'password'],
+      [vmessLink, 'vmess', 'username']
+    ] as const) {
+      let caught: unknown;
+      try {
+        convertSingle(link, ([marked]) =>
+          stringifyYaml({
+            proxies: [{ name: readMarkedName(marked!), type, server, port, [wrongField]: uuid }],
+            'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [readMarkedName(marked!)] }],
+            rules: ['MATCH,Proxy']
+          })
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(SubconverterCoreError);
+      expect((caught as SubconverterCoreError).code).toBe('clash_node_identity_mismatch');
+      expect((caught as SubconverterCoreError).details?.fields).toEqual(['credentials']);
+    }
+  });
 });
