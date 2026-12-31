@@ -210,6 +210,23 @@ rules:
     expect(parseYaml(result.body)).toEqual({ proxies: [] });
   });
 
+  it('matches Hysteria2 with an unquoted single ports value and no port', () => {
+    const result = convertSingle(`hy2://${secret}@${server}:20000#HY2`, ([marked]) =>
+      stringifyYaml({
+        proxies: [{ name: readMarkedName(marked!), type: 'hysteria2', server, ports: 20000, password: secret }],
+        rules: []
+      })
+    );
+    expect(parseYaml(result.body).proxies[0]).toMatchObject({ ports: '20000', password: secret });
+  });
+
+  it.each(['0', '123456', '900719925474099312345'])('restores exact Hysteria2 password from integer auth %s', (digits) => {
+    const result = convertSingle(`hy2://${digits}@${server}:${port}#HY2`, ([marked]) =>
+      `proxies:\n  - { name: "${readMarkedName(marked!)}", type: hysteria2, server: ${server}, port: ${port}, auth: ${digits} }\nrules: []\n`
+    );
+    expect(parseYaml(result.body).proxies[0].password).toBe(digits);
+  });
+
   it('restores Hysteria2 ports, fingerprint, hop-interval, fractional bandwidth, auth->password, ip-version, and merges ECH', () => {
     const pin = 'ab'.repeat(32);
     const hy2Link = `hy2://${secret}@${server}:20000-20010?pinSHA256=${pin}&hopInterval=15s-30s&up=1.5%20Gbps&down=0.5&ip_version=ipv4-prefer&insecure=1#HY2`;

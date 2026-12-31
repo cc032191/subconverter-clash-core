@@ -33,7 +33,7 @@ import {
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export const CLASH_RENDERER_VERSION = 3;
+export const CLASH_RENDERER_VERSION = 4;
 
 const CLASH_BUILTINS = new Set([
   'DIRECT',
@@ -537,8 +537,15 @@ function restoreProxyFields(
   if (original.hysteria2Down !== undefined && String(proxy.down ?? '') !== original.hysteria2Down) {
     changes.down = original.hysteria2Down;
   }
-  if (isHysteria2Protocol(converted.type) && proxy.password == null && typeof proxy.auth === 'string') {
-    changes.password = proxy.auth;
+  if (isHysteria2Protocol(converted.type)) {
+    // Unquoted YAML integers are bigint. Keep the verified digits exact for Mihomo.
+    if (original.hysteria2Ports === undefined && typeof proxy.ports === 'bigint') {
+      changes.ports = String(proxy.ports);
+    }
+    if (proxy.password == null &&
+        (typeof proxy.auth === 'string' || typeof proxy.auth === 'bigint' || typeof proxy.auth === 'number')) {
+      changes.password = converted.credential;
+    }
   }
 
   // 5. ECH options: merge with existing converter ech-opts, removing mutually exclusive key.

@@ -5,7 +5,7 @@ import { type ParsedSourceConnection } from './source.js';
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export declare const CLASH_RENDERER_VERSION = 3;
+export declare const CLASH_RENDERER_VERSION = 4;
 export interface UnverifiedClashSource {
     name: string;
     reason: string;

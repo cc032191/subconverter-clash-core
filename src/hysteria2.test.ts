@@ -9,6 +9,9 @@ import { SubconverterCoreError } from './errors.js';
 
 describe('Hysteria2 port handling', () => {
   it('normalizes valid port lists and extracts first port', () => {
+    expect(normalizePortList(20000n)).toBe('20000');
+    expect(normalizePortList(0n)).toBeUndefined();
+    expect(normalizePortList(65536n)).toBeUndefined();
     expect(normalizePortList('60000-65530')).toBe('60000-65530');
     expect(normalizePortList('60000/61000-61100,62000')).toBe('60000,61000-61100,62000');
     expect(firstPortInList('60000-65530')).toBe(60000);

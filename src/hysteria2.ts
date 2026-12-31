@@ -15,7 +15,7 @@ export function isHysteria2Protocol(type: string): boolean {
 }
 
 export function normalizePortList(value: unknown): string | undefined {
-  if (typeof value !== 'string' && typeof value !== 'number') {
+  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') {
     return undefined;
   }
   const ports: string[] = [];

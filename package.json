@@ -1,6 +1,6 @@
 {
   "name": "subconverter-clash-core",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "license": "MIT",
   "description": "Shared subscription link preparation and Clash/Mihomo post-processing core for subconverter-ng (Cloudflare Workers & Node.js compatible)",
   "type": "module",
