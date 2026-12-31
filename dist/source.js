@@ -60,6 +60,21 @@ const URL_PROXY_TYPES = new Set([
     'ss', 'vless', 'trojan', 'anytls', 'hysteria', 'hysteria2', 'tuic',
     'sudoku', 'shadowquic', 'http', 'socks5', 'ssh', 'snell'
 ]);
+const shareSchemes = ['vmess', 'ssr', ...URL_PROXY_TYPES, ...Object.keys(PROTOCOL_ALIASES)]
+    .filter(scheme => normalizeProtocolType(scheme) !== 'http');
+// A second link may be glued directly to the first label. Web and WebSocket URLs
+// are common in remarks and ECH parameters and may be part of the first link.
+export function hasEmbeddedNodeLink(line) {
+    for (let end = line.indexOf('://', line.indexOf('://') + 3); end >= 0; end = line.indexOf('://', end + 3)) {
+        const before = line.slice(Math.max(0, end - 32), end).toLowerCase();
+        // A label ending in "w" followed by an SS link also spells "wss://".
+        if (before.endsWith('wss') && !parseSourceConnection(line.slice(end - 2)))
+            continue;
+        if (shareSchemes.some(scheme => before.endsWith(scheme)))
+            return true;
+    }
+    return false;
+}
 export function normalizeProtocolType(type) {
     const lower = type.trim().toLowerCase();
     return Object.hasOwn(PROTOCOL_ALIASES, lower) ? PROTOCOL_ALIASES[lower] : lower;

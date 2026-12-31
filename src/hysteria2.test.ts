@@ -8,6 +8,15 @@ import {
 import { SubconverterCoreError } from './errors.js';
 
 describe('Hysteria2 port handling', () => {
+  it('removes a single trailing comma from query port lists on the conversion copy only', () => {
+    const link = 'hy2://pw@edge.invalid:443?ports=3000,&obfs-password=x+y%20z&fp=chrome#Test';
+    expect(prepareHysteria2ClashLink(link)).toBe(link.replace('3000,', '3000'));
+    expect(prepareHysteria2ClashLink('hy2://pw@edge.invalid?mport=1000-1020%2C'))
+      .toBe('hy2://pw@edge.invalid:443?mport=1000-1020');
+    expect(() => prepareHysteria2ClashLink('hy2://pw@edge.invalid?ports=3000,,4000')).toThrow();
+    expect(() => prepareHysteria2ClashLink('hy2://pw@edge.invalid?ports=3000,&mport=5000')).toThrow();
+  });
+
   it('normalizes valid port lists and extracts first port', () => {
     expect(normalizePortList(20000n)).toBe('20000');
     expect(normalizePortList(0n)).toBeUndefined();

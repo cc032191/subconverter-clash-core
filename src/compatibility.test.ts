@@ -63,10 +63,12 @@ describe('minimal compatibility corrections', () => {
     const bad = base + query + '#Bad';
     const sourceText = 'trojan://pw@edge.invalid:443#Good\n\n' + bad;
     expect(() => prepareHysteria2ClashLink(bad)).toThrowError(expect.objectContaining({ code }));
-    expect(() => prepareClashConverterSource(sourceText)).toThrowError(expect.objectContaining({
-      code,
-      details: expect.objectContaining({ sourceIndex: 2, nodeIndex: 2, detail: expect.stringContaining('指纹') })
-    }));
+    const mixed = prepareClashConverterSource(sourceText);
+    expect(mixed.sourceText.split('#')[0]).toBe('trojan://pw@edge.invalid:443');
+    expect(mixed.sourceText.split('\n')).toHaveLength(1);
+    expect(mixed.clashMarkers?.skipped?.get(2)).toMatchObject({
+      code, index: 2, name: 'Bad', reason: expect.stringContaining('指纹')
+    });
     expect(() => prepareClashConverterSource(bad)).toThrowError(expect.objectContaining({ code }));
   });
 

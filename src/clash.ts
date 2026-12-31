@@ -2,12 +2,12 @@ import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit, type Ali
 import type { ClashCoverage, ClashMissingSource } from './coverage.js';
 import {
   isRecord,
-  NODE_LINE_BREAK,
   sanitizeSingleLineText,
   sanitizeSurrogates
 } from './encoding.js';
-import { SubconverterCoreError } from './errors.js';
+import { SubconverterCoreError, type SubconverterCoreErrorCode } from './errors.js';
 import { normalizePortList, normalizeSha256Fingerprint } from './hysteria2.js';
+import { nodeSourceLines, sourceLabel, sourceProtocol } from './input.js';
 import {
   createClashMarkerPattern,
   createClashMarkerPrefix,
@@ -20,6 +20,7 @@ import {
   describeUnverifiedSourceLine,
   diffConnectionIdentity,
   extractConvertedProxyConnection,
+  hasEmbeddedNodeLink,
   LOCAL_PROXY_TYPES,
   normalizeProtocolType,
   prepareSourceCopy,
@@ -31,7 +32,7 @@ import {
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export const CLASH_RENDERER_VERSION = 16;
+export const CLASH_RENDERER_VERSION = 17;
 
 const KEEP_CONVERTER_UDP = new Set(['hysteria', 'hysteria2', 'tuic', 'shadowquic', 'sudoku']);
 
@@ -51,17 +52,25 @@ const CLASH_DIRECT_NAME = /^[\p{P}\p{S}\s\uFE0F]*(?:全球)?直连$/u;
 export interface ClashMarkerEntry {
   /** 0-based index in the input line list. */
   lineIndex: number;
-  /** 1-based position among non-empty source lines. */
+  /** 1-based position among node lines, including locally skipped nodes. */
   sourcePosition: number;
   marker: string;
   connection: ParsedSourceConnection;
   labeledName: string;
 }
 
+export interface SkippedClashSource extends ClashMissingSource {
+  code: SubconverterCoreErrorCode;
+  protocol: string;
+  reason: string;
+}
+
 export interface ClashMarkers {
   prefix: string;
   /** Keyed by marker token (e.g. `_123456789012345_1_`). */
   entries: ReadonlyMap<string, ClashMarkerEntry>;
+  /** Rejected input nodes keyed by zero-based physical line index. */
+  skipped?: ReadonlyMap<number, SkippedClashSource>;
 }
 
 export interface PreparedClashSource {
@@ -77,7 +86,7 @@ export interface PrepareClashSourceOptions {
 export interface ProcessClashProfileOptions {
   /** Allow an explicit source flag to enable skip-cert-verify even if the converter did not. */
   restoreInsecure?: boolean;
-  /** Original raw source text (before markers) used to compute coverage and missing line names. */
+  /** Original raw source text before filtering or marking. Only empty input permits a notice-only profile. */
   sourceText: string;
   /** Markers produced by `prepareClashConverterSource`. */
   clashMarkers?: ClashMarkers;
@@ -193,28 +202,30 @@ export function prepareClashConverterSource(
 ): PreparedClashSource {
   const prefix = options.markerPrefix ?? createClashMarkerPrefix();
   const entries = new Map<string, ClashMarkerEntry>();
+  const skipped = new Map<number, SkippedClashSource>();
   const taggedLines: string[] = [];
 
-  for (const [lineIndex, line] of sourceText.split(NODE_LINE_BREAK).entries()) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const sourcePosition = entries.size + 1;
+  for (const { lineIndex, sourcePosition, data } of nodeSourceLines(sourceText)) {
     let copy: ReturnType<typeof prepareSourceCopy>;
+    const joined = hasEmbeddedNodeLink(data);
     try {
-      copy = prepareSourceCopy(trimmed);
+      if (joined) throw new SubconverterCoreError('clash_source_node_invalid', '同一行包含多个节点链接');
+      copy = prepareSourceCopy(data);
       if (!copy.connection) {
-        throw new SubconverterCoreError('clash_source_node_invalid', describeUnverifiedSourceLine(trimmed));
+        throw new SubconverterCoreError('clash_source_node_invalid', describeUnverifiedSourceLine(data));
       }
     } catch (error) {
-      if (!(error instanceof SubconverterCoreError)) throw error;
-      const protocol = /^[a-z\d+.-]{1,32}(?=:\/\/)/i.exec(trimmed)?.[0]?.toLowerCase() ?? 'other';
-      throw new SubconverterCoreError(error.code, `第 ${lineIndex + 1} 行（第 ${sourcePosition} 条节点）：${error.message}`, {
-        ...error.details,
-        sourceIndex: lineIndex,
-        nodeIndex: sourcePosition,
-        protocol,
-        detail: error.message
+      // Only isolate input errors. Failures in marking, conversion and output validation still propagate.
+      if (!(error instanceof SubconverterCoreError)
+          || (error.code !== 'clash_source_node_invalid' && !error.code.startsWith('hysteria2_'))) throw error;
+      skipped.set(lineIndex, {
+        index: sourcePosition,
+        name: joined ? `线路 ${sourcePosition}` : sourceLabel(data, sourcePosition),
+        protocol: sourceProtocol(data) || 'other',
+        code: error.code,
+        reason: sanitizeSingleLineText(error.message, 191)
       });
+      continue;
     }
 
     const { link: prepared, connection } = copy;
@@ -231,8 +242,18 @@ export function prepareClashConverterSource(
     taggedLines.push(copy.mark ? copy.mark(labeledName) : injectClashMarkerIntoLink(prepared, connection.type, labeledName));
   }
 
-  if (!entries.size) return { sourceText, clashMarkers: undefined };
-  return { sourceText: taggedLines.join('\n'), clashMarkers: { prefix, entries } };
+  if (!entries.size) {
+    const first = skipped.entries().next().value;
+    if (!first) return { sourceText, clashMarkers: undefined };
+    const [sourceIndex, { index, code, protocol, reason }] = first;
+    throw new SubconverterCoreError(code, `第 ${sourceIndex + 1} 行（第 ${index} 条节点）：${reason}`, {
+      sourceIndex, nodeIndex: index, protocol, detail: reason
+    });
+  }
+  return {
+    sourceText: taggedLines.join('\n'),
+    clashMarkers: { prefix, entries, ...(skipped.size ? { skipped } : {}) }
+  };
 }
 
 function validateExplicitNodeServer(node: Record<string, unknown>): void {
@@ -715,26 +736,22 @@ function createMarkerMatcher(markers: ClashMarkers) {
       }
     },
 
-    coverage(sourceText: string): ClashCoverage | null {
-      // External providers may not expose any inline nodes to match.
-      if (!matched.size) return null;
-      const lines = sourceText.split(NODE_LINE_BREAK);
+    coverage(): ClashCoverage | null {
+      // External providers can hide the converted nodes, but local skips are still known.
       const missing: ClashMissingSource[] = [];
-      let total = 0;
+      markers.skipped?.forEach(({ index, name, reason }) => missing.push({ index, name, reason }));
+      if (!matched.size) return missing.length ? { total: null, missing } : null;
 
-      for (const [lineIndex, line] of lines.entries()) {
-        if (!line.trim()) continue;
-        total++;
-        const marker = formatClashMarker(markers.prefix, lineIndex + 1);
-        if (matched.has(marker)) continue;
-
-        const fallbackName = markers.entries.get(marker)?.connection.name || `线路 ${total}`;
-        missing.push({
-          index: total,
-          name: sanitizeSingleLineText(fallbackName, 191).trim() || `线路 ${total}`
-        });
+      const total = markers.entries.size + missing.length;
+      if (matched.size !== markers.entries.size) {
+        for (const [marker, entry] of markers.entries) {
+          if (matched.has(marker)) continue;
+          const index = entry.sourcePosition;
+          const name = sanitizeSingleLineText(entry.connection.name, 191).trim() || `线路 ${index}`;
+          missing.push({ index, name });
+        }
+        if (markers.skipped?.size) missing.sort((a, b) => a.index - b.index);
       }
-
       return { total, missing };
     },
 
@@ -773,7 +790,7 @@ export function processClashProfile(
   const stripDns = options.stripDns ?? true;
   const preserveSourceOrder = options.preserveSourceOrder ?? false;
   const requireRoutingSurface = options.requireRoutingSurface ?? true;
-  const allowEmptyNodes = options.allowEmptyNodes ?? false;
+  const allowEmptyNodes = options.allowEmptyNodes === true && !options.sourceText.trim();
   const requireDirectProxies = options.requireDirectProxies ?? false;
   const maxDirectProxies = options.maxDirectProxies;
   const maxAliasCount = options.maxAliasCount ?? 1000;
@@ -859,7 +876,7 @@ export function processClashProfile(
     throw new SubconverterCoreError('clash_no_real_nodes', '订阅转换失败：该客户端暂无兼容节点');
   }
 
-  const coverage = matcher?.coverage(options.sourceText) ?? null;
+  const coverage = matcher?.coverage() ?? null;
   if (coverage?.total != null && coverage.missing.length > 0) {
     validatePartialClashReferences(config);
   }

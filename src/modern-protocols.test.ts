@@ -128,10 +128,10 @@ describe('subconverter-ng 0.20 Clash links', () => {
   it.each([
     ['ports=0', 'hysteria2_ports_invalid'],
     ['mport=2000&ports=3000', 'hysteria2_ports_conflict']
-  ])('rejects %s with its original position instead of returning a partial source', (query, code) => {
+  ])('skips %s and records its original position without forwarding it', (query, code) => {
     const sourceText = 'vless://abc@edge.invalid:443?security=tls#Good\n\nhy2://pw@edge.invalid:443?' + query;
-    expect(() => prepareClashConverterSource(sourceText)).toThrowError(expect.objectContaining({
-      code, details: expect.objectContaining({ sourceIndex: 2, nodeIndex: 2, protocol: 'hy2' })
-    }));
+    const result = prepareClashConverterSource(sourceText);
+    expect(result.sourceText).not.toContain('hy2://');
+    expect(result.clashMarkers?.skipped?.get(2)).toMatchObject({ code, index: 2, protocol: 'hy2' });
   });
 });

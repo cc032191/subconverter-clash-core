@@ -23,6 +23,10 @@ export function normalizePortList(value) {
 export function firstPortInList(ports) {
     return Number(ports.split(/[-,]/, 1)[0]);
 }
+// Some panels leave one trailing separator. Empty interior items still fail validation.
+function cleanQueryPorts(value) {
+    return value.trimEnd().replace(/,$/, '');
+}
 function parseQueryPorts(uri, strict) {
     let range;
     let sourceKey;
@@ -30,7 +34,7 @@ function parseQueryPorts(uri, strict) {
         for (const raw of uri.searchParams.getAll(key)) {
             if (!raw.trim())
                 continue;
-            const normalized = normalizePortList(raw);
+            const normalized = normalizePortList(cleanQueryPorts(raw));
             if (!normalized) {
                 if (!strict)
                     return { range: undefined, key: undefined };
@@ -121,13 +125,18 @@ function decodeQueryComponent(value) {
     }
 }
 const placeholderKeys = ['mport', 'ports', 'pinSHA256', 'fingerprint'];
-function isEmptyQueryPlaceholder(part) {
+function cleanQueryPart(part) {
     const eq = part.indexOf('=');
     const key = decodeQueryComponent(eq < 0 ? part : part.slice(0, eq));
     if (!placeholderKeys.includes(key))
-        return false;
-    const value = eq < 0 ? '' : part.slice(eq + 1);
-    return !decodeQueryComponent(value).trim();
+        return [part];
+    const value = eq < 0 ? '' : decodeQueryComponent(part.slice(eq + 1));
+    if (!value.trim())
+        return [];
+    if ((key === 'mport' || key === 'ports') && value.trimEnd().endsWith(',')) {
+        return [key + '=' + cleanQueryPorts(value).trim()];
+    }
+    return [part];
 }
 /**
  * Prepares a Hysteria2 share link for subconverter-ng:
@@ -154,14 +163,14 @@ function formatHysteria2ClashLink(line, settings) {
     // Go's net/url ignores query arguments containing literal semicolons.
     // Escape only the query credential in the temporary converter copy.
     const fixAuth = !uri.username && uri.search.includes(';') && uri.searchParams.has('auth');
-    const hasPlaceholder = placeholderKeys.some(key => uri.searchParams.getAll(key).some(value => !value.trim()));
-    if (!settings.needsFixedPort && !fixAuth && !hasPlaceholder)
+    const cleanQuery = placeholderKeys.some(key => uri.searchParams.getAll(key).some(value => !value.trim() || ((key === 'mport' || key === 'ports') && value.trimEnd().endsWith(','))));
+    if (!settings.needsFixedPort && !fixAuth && !cleanQuery)
         return line;
-    if (fixAuth || hasPlaceholder) {
+    if (fixAuth || cleanQuery) {
         const parts = uri.search.slice(1).split('&').flatMap(part => {
-            if (hasPlaceholder && isEmptyQueryPlaceholder(part))
-                return [];
-            return [fixAuth && part.startsWith('auth=') ? part.replaceAll(';', '%3B') : part];
+            if (fixAuth && part.startsWith('auth='))
+                return [part.replaceAll(';', '%3B')];
+            return cleanQuery ? cleanQueryPart(part) : [part];
         });
         uri.search = parts.join('&');
     }

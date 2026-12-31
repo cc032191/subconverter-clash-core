@@ -453,7 +453,7 @@ rules:
     }));
   });
 
-  it('preserves intentional blank input and stops at the first unverifiable nonempty line', () => {
+  it('preserves intentional blank input and reports the first error if every node is unusable', () => {
     const blank = '\n  \r\n';
     expect(prepareClashConverterSource(blank)).toEqual({ sourceText: blank, clashMarkers: undefined });
     expect(() => prepareClashConverterSource(blank + 'hy2://pw@edge.invalid:443?ports=0#Bad\nnot a link'))
@@ -479,19 +479,21 @@ rules:
     'vmess://not-base64',
     'sudoku://invalid'
   ])('never sends unusable %s to the converter', line => {
-    for (const text of [line, line + '\ntrojan://ok@edge.invalid:443#Good']) {
-      expect(() => prepareClashConverterSource(text)).toThrowError(expect.objectContaining({
-        code: 'clash_source_node_invalid',
-        details: expect.objectContaining({ sourceIndex: 0, nodeIndex: 1 })
-      }));
-    }
+    expect(() => prepareClashConverterSource(line)).toThrowError(expect.objectContaining({
+      code: 'clash_source_node_invalid',
+      details: expect.objectContaining({ sourceIndex: 0, nodeIndex: 1 })
+    }));
+    const mixed = prepareClashConverterSource(line + '\ntrojan://ok@edge.invalid:443#Good', { markerPrefix: fixedPrefix });
+    expect(mixed.sourceText).toBe('trojan://ok@edge.invalid:443#Good%20' + fixedPrefix + '2_');
+    expect(mixed.clashMarkers?.skipped?.get(0)).toMatchObject({ code: 'clash_source_node_invalid', index: 1 });
   });
 
   it('does not let legacy callers bypass the single source policy', () => {
-    for (const legacyValue of ['skip', 'passthrough']) {
+    for (const legacyValue of ['skip', 'passthrough', 'error']) {
       const legacy = { markerPrefix: fixedPrefix, unverifiedBehavior: legacyValue };
-      expect(() => prepareClashConverterSource('trojan://pw@edge.invalid:443\ninvalid', legacy))
-        .toThrowError(expect.objectContaining({ code: 'clash_source_node_invalid' }));
+      const prepared = prepareClashConverterSource('trojan://pw@edge.invalid:443#Good\ninvalid', legacy);
+      expect(prepared.sourceText).toBe('trojan://pw@edge.invalid:443#Good%20' + fixedPrefix + '1_');
+      expect(prepared.clashMarkers?.skipped?.get(1)?.index).toBe(2);
     }
   });
 
@@ -533,14 +535,21 @@ rules:
     ['vless://private-value@edge.invalid?security=reality#Bad', 'vless', 'Reality'],
     ['not a link', 'other', '协议']
   ])('reports the location and a safe reason for %s', (line, protocol, reason) => {
+    const prep = prepareClashConverterSource('trojan://pw@edge.invalid:443#Good\r\n\r\n' + line + '\nnot a link');
+    const issue = prep.clashMarkers!.skipped!.get(2);
+    expect(issue).toMatchObject({
+      code: 'clash_source_node_invalid', index: 2, protocol, reason: expect.stringContaining(reason)
+    });
+    expect(JSON.stringify(issue)).not.toMatch(/private-value|edge\.invalid/);
+    expect(prep.clashMarkers!.skipped!.get(3)?.index).toBe(3);
     try {
-      prepareClashConverterSource('trojan://pw@edge.invalid:443#Good\r\n\r\n' + line + '\nnot a link');
-      expect.fail('expected the whole preparation to stop');
+      prepareClashConverterSource('\r\n\r\n' + line + '\nnot a link');
+      expect.fail('expected an all-invalid source to fail');
     } catch (error) {
       expect(error).toMatchObject({
         code: 'clash_source_node_invalid',
         message: expect.stringContaining('第 3 行'),
-        details: { sourceIndex: 2, nodeIndex: 2, protocol, detail: expect.stringContaining(reason) }
+        details: { sourceIndex: 2, nodeIndex: 1, protocol, detail: expect.stringContaining(reason) }
       });
       expect(JSON.stringify(error)).not.toContain('private-value');
       expect(String(error)).not.toContain('edge.invalid');

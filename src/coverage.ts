@@ -1,5 +1,5 @@
 export interface ClashMissingSource {
-  /** 1-based position among non-empty source lines. */
+  /** 1-based position among node lines, including locally skipped nodes. */
   index: number;
   name: string;
   reason?: string;

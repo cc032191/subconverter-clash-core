@@ -26,6 +26,7 @@ export declare const LOCAL_PROXY_TYPES: Set<string>;
  * whereas subconverter-ng 0.18.0 and later omit `udp` when not explicitly declared in the share link.
  */
 export declare const UDP_DEFAULT_PROTOCOLS: Set<string>;
+export declare function hasEmbeddedNodeLink(line: string): boolean;
 export declare function normalizeProtocolType(type: string): string;
 export declare function normalizeHost(host: string): string;
 export declare function isValidPort(port: string): boolean;

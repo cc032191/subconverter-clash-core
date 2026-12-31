@@ -1,24 +1,32 @@
 import { type Document, type Node } from 'yaml';
-import type { ClashCoverage } from './coverage.js';
+import type { ClashCoverage, ClashMissingSource } from './coverage.js';
+import { type SubconverterCoreErrorCode } from './errors.js';
 import { type ParsedSourceConnection } from './source.js';
 /**
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export declare const CLASH_RENDERER_VERSION = 16;
+export declare const CLASH_RENDERER_VERSION = 17;
 export interface ClashMarkerEntry {
     /** 0-based index in the input line list. */
     lineIndex: number;
-    /** 1-based position among non-empty source lines. */
+    /** 1-based position among node lines, including locally skipped nodes. */
     sourcePosition: number;
     marker: string;
     connection: ParsedSourceConnection;
     labeledName: string;
 }
+export interface SkippedClashSource extends ClashMissingSource {
+    code: SubconverterCoreErrorCode;
+    protocol: string;
+    reason: string;
+}
 export interface ClashMarkers {
     prefix: string;
     /** Keyed by marker token (e.g. `_123456789012345_1_`). */
     entries: ReadonlyMap<string, ClashMarkerEntry>;
+    /** Rejected input nodes keyed by zero-based physical line index. */
+    skipped?: ReadonlyMap<number, SkippedClashSource>;
 }
 export interface PreparedClashSource {
     sourceText: string;
@@ -31,7 +39,7 @@ export interface PrepareClashSourceOptions {
 export interface ProcessClashProfileOptions {
     /** Allow an explicit source flag to enable skip-cert-verify even if the converter did not. */
     restoreInsecure?: boolean;
-    /** Original raw source text (before markers) used to compute coverage and missing line names. */
+    /** Original raw source text before filtering or marking. Only empty input permits a notice-only profile. */
     sourceText: string;
     /** Markers produced by `prepareClashConverterSource`. */
     clashMarkers?: ClashMarkers;
