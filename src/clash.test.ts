@@ -27,14 +27,10 @@ function convertSingle(
     preserveSourceOrder?: boolean;
     requireRoutingSurface?: boolean;
     allowEmptyNodes?: boolean;
-    unverifiedBehavior?: 'skip' | 'passthrough' | 'error';
     restoreInsecure?: boolean;
   }
 ) {
-  const prepared = prepareClashConverterSource(sourceText, {
-    markerPrefix: fixedPrefix,
-    unverifiedBehavior: options?.unverifiedBehavior ?? 'passthrough'
-  });
+  const prepared = prepareClashConverterSource(sourceText, { markerPrefix: fixedPrefix });
   const markedLines = prepared.sourceText.split('\n').filter(Boolean);
   const rawYaml = buildYaml(markedLines);
   return processClashProfile(rawYaml, {
@@ -68,7 +64,7 @@ describe('Clash conversion core', () => {
     expect(CLASH_RENDERER_VERSION).toBeGreaterThanOrEqual(1);
   });
 
-  it('fills default udp: true for the 6 common protocols when subconverter-ng 0.19.0 omits udp, while honoring explicit off', () => {
+  it('fills default udp: true for the 6 common protocols when the converter omits udp, while honoring explicit off', () => {
     const ssAuth = encodeBase64UrlUtf8(`aes-128-gcm:${secret}`);
     const ssrCore = `${server}:${port}:origin:aes-128-cfb:plain:${encodeBase64UrlUtf8(secret)}`;
     const cases = [
@@ -110,15 +106,41 @@ describe('Clash conversion core', () => {
       );
       expect(parseYaml(disabled.body).proxies[0].udp).toBe(false);
     }
+  });
 
-    // Hysteria2 / TUIC should NOT get unsolicited udp: true
-    const hy2 = convertSingle(`hy2://${secret}@${server}:${port}#Hy2`, ([marked]) =>
-      stringifyYaml({
-        proxies: [{ type: 'hysteria2', name: readMarkedName(marked!), server, port, password: secret }],
-        'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [readMarkedName(marked!)] }]
-      })
-    );
-    expect(parseYaml(hy2.body).proxies[0]).not.toHaveProperty('udp');
+  it.each([
+    ['hy', secret, { type: 'hysteria', 'auth-str': secret }],
+    ['hy2', secret, { type: 'hysteria2', password: secret }],
+    ['tuic', `${uuid}:${secret}`, { type: 'tuic', uuid, password: secret }],
+    ['sq', `user:${secret}`, { type: 'shadowquic', username: 'user', password: secret }],
+    ['sudoku', secret, { type: 'sudoku', key: secret }]
+  ] as const)('preserves the converter UDP field exactly for %s', (scheme, auth, fields) => {
+    for (const [query, udp] of [
+      ['', undefined], ['udp=0', undefined], ['udp=1', undefined],
+      ['udp=0', true], ['udp-relay=1', false], ['udp=1&udp-relay=0', true]
+    ] as const) {
+      const link = `${scheme}://${auth}@${server}:${port}?${query}#Test`;
+      const result = convertSingle(link, ([marked]) => {
+        const name = readMarkedName(marked!);
+        return stringifyYaml({ proxies: [{ ...fields, name, server, port, udp }], rules: ['MATCH,' + name] });
+      });
+      const proxy = parseYaml(result.body).proxies[0];
+      if (udp === undefined) expect(proxy).not.toHaveProperty('udp');
+      else expect(proxy.udp).toBe(udp);
+    }
+  });
+
+  it('still restores other fields for inline Hysteria2 nodes while retaining converter UDP', () => {
+    const link = `hysteria2://${secret}@${server}:${port}?udp=0&ports=2000-2010&hop-interval=17s#Inline`;
+    const result = convertSingle(link, ([marked]) => stringifyYaml({
+      'proxy-providers': { Pool: { type: 'inline', payload: [{
+        name: readMarkedName(marked!), server, port, ports: '2000-2010', type: 'hysteria2', password: secret, udp: true
+      }] } },
+      'proxy-groups': [{ name: 'Proxy', type: 'select', use: ['Pool'] }]
+    }));
+    expect(parseYaml(result.body)['proxy-providers'].Pool.payload[0]).toMatchObject({
+      name: 'Inline', udp: true, 'hop-interval': '17'
+    });
   });
 
   it('preserves the converter default and supports opt-in restoration of insecure links', () => {
@@ -213,24 +235,34 @@ rules:
     expect(parseYaml(result.body)).toEqual({ proxies: [] });
   });
 
-  it('matches Hysteria2 with an unquoted single ports value and no port', () => {
+  it('matches Hysteria2 with a string ports value and no port', () => {
     const result = convertSingle(`hy2://${secret}@${server}:20000#HY2`, ([marked]) =>
       stringifyYaml({
-        proxies: [{ name: readMarkedName(marked!), type: 'hysteria2', server, ports: 20000, password: secret }],
+        proxies: [{ name: readMarkedName(marked!), type: 'hysteria2', server, ports: '20000', password: secret }],
         rules: []
       })
     );
     expect(parseYaml(result.body).proxies[0]).toMatchObject({ ports: '20000', password: secret });
   });
 
-  it.each(['0', '123456', '900719925474099312345'])('restores exact Hysteria2 password from integer auth %s', (digits) => {
-    const result = convertSingle(`hy2://${digits}@${server}:${port}#HY2`, ([marked]) =>
-      `proxies:\n  - { name: "${readMarkedName(marked!)}", type: hysteria2, server: ${server}, port: ${port}, auth: ${digits} }\nrules: []\n`
-    );
-    expect(parseYaml(result.body).proxies[0].password).toBe(digits);
+  it('rejects Hysteria2 proxies that output legacy auth without password', () => {
+    let caught: unknown;
+    try {
+      convertSingle(`hy2://${secret}@${server}:${port}#HY2`, ([marked]) =>
+        stringifyYaml({
+          proxies: [{ name: readMarkedName(marked!), type: 'hysteria2', server, port, auth: secret }],
+          rules: []
+        })
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SubconverterCoreError);
+    expect((caught as SubconverterCoreError).code).toBe('clash_node_identity_mismatch');
+    expect((caught as SubconverterCoreError).details?.fields).toEqual(['credentials']);
   });
 
-  it('restores Hysteria2 ports, fingerprint, hop-interval, fractional bandwidth, auth->password, ip-version, and merges ECH', () => {
+  it('normalizes Hysteria2 hop-interval and fractional bandwidth, restores ip-version, merges ECH, and keeps converter ports/fingerprint', () => {
     const pin = 'ab'.repeat(32);
     const hy2Link = `hy2://${secret}@${server}:20000-20010?pinSHA256=${pin}&hopInterval=15s-30s&up=1.5%20Gbps&down=0.5&ip_version=ipv4-prefer&insecure=1#HY2`;
     const echLink = `vless://${uuid}@${server}:${port}?security=tls&ech=ech.example.invalid%2Bhttps%3A%2F%2Fdns.example.invalid%2Fdns-query&ipVersion=ipv6#ECH`;
@@ -244,9 +276,9 @@ rules:
             type: 'hysteria2',
             server,
             port: 20000,
-            auth: secret,
-            ports: '20000-20001',
-            fingerprint: 'wrong',
+            password: secret,
+            ports: '20000-20010',
+            fingerprint: pin,
             'skip-cert-verify': false
           },
           {
@@ -392,46 +424,140 @@ rules:
     expect(parsed.proxies[1].name).toBe('IPv6');
   });
 
-  it('supports skip mode for unverifiable lines and rejects all-unverified inputs', () => {
+  it('keeps original positions for repaired links, later omissions and identity errors', () => {
     const sourceText = [
-      `vless://${uuid}@a.example.invalid:443?security=tls#Alpha`,
-      `vless://${uuid}@reality.example.invalid?security=reality#NoPortReality`,
-      `trojan://${secret}@b.example.invalid:443#Beta`
-    ].join('\n');
-
-    const result = convertSingle(
-      sourceText,
-      (markedLines) => {
-        expect(markedLines).toHaveLength(2);
-        const alphaName = readMarkedName(markedLines[0]!);
-        return stringifyYaml({
-          proxies: [{ name: alphaName, type: 'vless', server: 'a.example.invalid', port: 443, uuid }],
-          'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [alphaName] }]
-        });
-      },
-      { unverifiedBehavior: 'skip' }
-    );
-
-    expect(result.coverage).toEqual({
-      total: 3,
-      missing: [
-        {
-          index: 2,
-          name: 'NoPortReality',
-          reason: 'VLESS Reality 缺少明确端口，请填写线路实际使用的端口'
-        },
-        {
-          index: 3,
-          name: 'Beta'
-        }
-      ]
+      '', '  ', 'hy2://pw@edge.invalid?ports=&ports=3000#Repaired',
+      '', 'trojan://ok@edge.invalid:443#Good'
+    ].join('\r\n');
+    const prepared = prepareClashConverterSource(sourceText, { markerPrefix: fixedPrefix });
+    const lines = prepared.sourceText.split('\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain(':443?ports=3000');
+    const markers = prepared.clashMarkers!;
+    expect([...markers.entries.values()].map(e => [e.lineIndex, e.sourcePosition, e.marker]))
+      .toEqual([[2, 1, fixedPrefix + '3_'], [4, 2, fixedPrefix + '5_']]);
+    const proxies = [
+      { name: readMarkedName(lines[0]!), type: 'hysteria2', password: 'pw', server: 'edge.invalid', port: 443 },
+      { name: readMarkedName(lines[1]!), type: 'trojan', password: 'ok', server: 'edge.invalid', port: 443 }
+    ];
+    const convert = () => processClashProfile(stringifyYaml({ proxies, rules: ['MATCH,' + readMarkedName(lines[1]!)] }), {
+      sourceText, clashMarkers: markers
     });
+    expect(convert().coverage).toEqual({ total: 2, missing: [] });
+    proxies.shift();
+    expect(convert().coverage).toEqual({ total: 2, missing: [{ index: 1, name: 'Repaired' }] });
+    proxies[0]!.password = 'other';
+    expect(convert).toThrowError(expect.objectContaining({
+      code: 'clash_node_identity_mismatch',
+      details: expect.objectContaining({ sourceIndex: 4, nodeIndex: 2, fields: ['credentials'] })
+    }));
+  });
 
-    expect(() =>
-      prepareClashConverterSource(`vless://${uuid}@reality.example.invalid?security=reality#Only`, {
-        unverifiedBehavior: 'skip'
-      })
-    ).toThrow(SubconverterCoreError);
+  it('preserves intentional blank input and stops at the first unverifiable nonempty line', () => {
+    const blank = '\n  \r\n';
+    expect(prepareClashConverterSource(blank)).toEqual({ sourceText: blank, clashMarkers: undefined });
+    expect(() => prepareClashConverterSource(blank + 'hy2://pw@edge.invalid:443?ports=0#Bad\nnot a link'))
+      .toThrowError(expect.objectContaining({
+        code: 'hysteria2_ports_invalid',
+        details: expect.objectContaining({ sourceIndex: 2, nodeIndex: 1, detail: expect.stringContaining('端口') })
+      }));
+  });
+
+  it.each([
+    'unknown://a:secret@edge.invalid:443',
+    'https://edge.invalid/subscription?token=private-value',
+    'http://edge.invalid:8080/redirect',
+    'vless:id@edge.invalid:443',
+    'tuic://@edge.invalid:443',
+    'tuic://user@edge.invalid:443',
+    'tuic://:pass@edge.invalid:443',
+    'ss://' + encodeBase64UrlUtf8('aes-128-gcm:') + '@edge.invalid:443',
+    'trojan://:secret@edge.invalid:443',
+    'trojan://pw@edge.invalid',
+    'anytls://pw@edge.invalid',
+    'vless://id@edge.invalid?security=tls',
+    'vmess://not-base64',
+    'sudoku://invalid'
+  ])('never sends unusable %s to the converter', line => {
+    for (const text of [line, line + '\ntrojan://ok@edge.invalid:443#Good']) {
+      expect(() => prepareClashConverterSource(text)).toThrowError(expect.objectContaining({
+        code: 'clash_source_node_invalid',
+        details: expect.objectContaining({ sourceIndex: 0, nodeIndex: 1 })
+      }));
+    }
+  });
+
+  it('does not let legacy callers bypass the single source policy', () => {
+    for (const legacyValue of ['skip', 'passthrough']) {
+      const legacy = { markerPrefix: fixedPrefix, unverifiedBehavior: legacyValue };
+      expect(() => prepareClashConverterSource('trojan://pw@edge.invalid:443\ninvalid', legacy))
+        .toThrowError(expect.objectContaining({ code: 'clash_source_node_invalid' }));
+    }
+  });
+
+  it('normalizes the Shadowsocks scheme only on the marked copy, including legacy SS', () => {
+    const payload = encodeBase64UrlUtf8('aes-128-gcm:secret');
+    const legacy = encodeBase64UrlUtf8('aes-128-gcm:secret@edge.invalid:443');
+    const text = `shadowsocks://${payload}@edge.invalid:443#One\nShadowsocks://${legacy}#Two`;
+    const copy = prepareClashConverterSource(text);
+    expect(copy.sourceText.split('\n').map(line => line.split('#')[0])).toEqual([
+      `ss://${payload}@edge.invalid:443`, `ss://${legacy}`
+    ]);
+    expect([...copy.clashMarkers!.entries.values()].map(item => item.connection.credential))
+      .toEqual(['aes-128-gcm\0secret', 'aes-128-gcm\0secret']);
+  });
+
+  it.each([
+    ['hy://pw@edge.invalid:443', { type: 'hysteria', 'auth-str': 'pw' }],
+    ['ssh://operator:pw@edge.invalid:22', { type: 'ssh', username: 'operator', password: 'pw' }],
+    ['snell://pw@edge.invalid:443', { type: 'snell', psk: 'pw' }],
+    ...['socks4', 'socks4a', 'socks5h'].map(scheme => [
+      scheme + '://operator:pw@edge.invalid:1080', { type: 'socks5', username: 'operator', password: 'pw' }
+    ] as const)
+  ] as const)('matches the converter identity for %s', (link, fields) => {
+    const result = convertSingle(link, ([tagged]) => {
+      const name = readMarkedName(tagged!);
+      return stringifyYaml({
+        proxies: [{ name, server: 'edge.invalid', port: Number(new URL(link).port), ...fields }],
+        rules: ['MATCH,' + name]
+      });
+    });
+    expect(result.coverage).toEqual({ total: 1, missing: [] });
+  });
+
+  it.each([
+    ['unknown://private-value@edge.invalid:443#Bad', 'unknown', '协议'],
+    ['https://edge.invalid/sub?token=private-value', 'https', '节点分享链接'],
+    ['vless://@edge.invalid:443#Bad', 'vless', 'UUID'],
+    ['trojan://@edge.invalid:443#Bad', 'trojan', '密码'],
+    ['vless://private-value@edge.invalid?security=reality#Bad', 'vless', 'Reality'],
+    ['not a link', 'other', '协议']
+  ])('reports the location and a safe reason for %s', (line, protocol, reason) => {
+    try {
+      prepareClashConverterSource('trojan://pw@edge.invalid:443#Good\r\n\r\n' + line + '\nnot a link');
+      expect.fail('expected the whole preparation to stop');
+    } catch (error) {
+      expect(error).toMatchObject({
+        code: 'clash_source_node_invalid',
+        message: expect.stringContaining('第 3 行'),
+        details: { sourceIndex: 2, nodeIndex: 2, protocol, detail: expect.stringContaining(reason) }
+      });
+      expect(JSON.stringify(error)).not.toContain('private-value');
+      expect(String(error)).not.toContain('edge.invalid');
+    }
+  });
+
+  it('counts converter omissions among all nonempty input rows', () => {
+    const sourceText = 'vless://' + uuid + '@a.example.invalid:443?security=tls#Alpha\n\ntrojan://pw@b.example.invalid:443#Beta';
+    const result = convertSingle(sourceText, markedLines => {
+      expect(markedLines).toHaveLength(2);
+      const name = readMarkedName(markedLines[0]!);
+      return stringifyYaml({
+        proxies: [{ name, type: 'vless', server: 'a.example.invalid', port: 443, uuid }],
+        'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [name] }]
+      });
+    });
+    expect(result.coverage).toEqual({ total: 2, missing: [{ index: 2, name: 'Beta' }] });
   });
 
   it('rejects identity mismatch, duplicate markers, blank servers, and broken partial references', () => {
@@ -472,8 +598,7 @@ rules:
   });
 
   it('restores inline proxy-provider nodes and preserves external proxy-providers', () => {
-    const pin = 'cd'.repeat(32);
-    const link = `hysteria2://${secret}@${server}:60000?mport=60000-65530&pinSHA256=${pin}&insecure=1#InlineHy2`;
+    const link = `hysteria2://${secret}@${server}:60000?hop-interval=15s-30s&up=1.5%20Gbps&ip_version=ipv4-prefer#InlineHy2`;
     const result = convertSingle(link, ([marked]) => {
       const loweredName = readMarkedName(marked!).toLowerCase();
       return stringifyYaml({
@@ -500,10 +625,40 @@ rules:
         server,
         port: 60000,
         password: secret,
-        ports: '60000-65530',
-        fingerprint: pin
+        up: '1500 Mbps',
+        'ip-version': 'ipv4-prefer'
       }
     ]);
+
+    // Inline proxy-provider nodes must also enforce Hysteria2 fingerprint consistency.
+    const pinnedLink = `hysteria2://${secret}@${server}:60000?pinSHA256=${'ab'.repeat(32)}#InlinePinned`;
+    let caught: unknown;
+    try {
+      convertSingle(pinnedLink, ([marked]) =>
+        stringifyYaml({
+          'proxy-providers': {
+            Embedded: {
+              type: 'inline',
+              payload: [{
+                name: readMarkedName(marked!),
+                type: 'hysteria2',
+                server,
+                port: 60000,
+                password: secret,
+                fingerprint: 'cd'.repeat(32)
+              }]
+            }
+          },
+          'proxy-groups': [{ name: 'Proxy', type: 'select', use: ['Embedded'] }],
+          rules: ['MATCH,Proxy']
+        })
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SubconverterCoreError);
+    expect((caught as SubconverterCoreError).code).toBe('clash_node_identity_mismatch');
+    expect((caught as SubconverterCoreError).details?.fields).toEqual(['fingerprint']);
   });
 
   it('restores valid fixed Base64 ECH config and ignores invalid ECH payload', () => {
@@ -531,8 +686,8 @@ rules:
     expect(parseYaml(bad.body).proxies[0]).not.toHaveProperty('ech-opts');
   });
 
-  it('restores Hysteria2 ports inherited via YAML merge without mutating base anchor and keeps stripDns=false option', () => {
-    const link = `hysteria2://${secret}@${server}:60000?mport=60000-65530#Merged`;
+  it('restores Hysteria2 hop-interval inherited via YAML merge without mutating base anchor and keeps stripDns=false option', () => {
+    const link = `hysteria2://${secret}@${server}:60000?mport=60000-60100&hop-interval=15s-30s#Merged`;
     const result = convertSingle(
       link,
       ([marked]) => {
@@ -541,7 +696,7 @@ rules:
   enable: true
 base: &base
   proxies:
-    - {name: ${JSON.stringify(name)}, type: hysteria2, server: ${server}, port: 60000, password: ${secret}}
+    - {name: ${JSON.stringify(name)}, type: hysteria2, server: ${server}, port: 60000, ports: 60000-60100, password: ${secret}}
 <<: *base
 proxy-groups:
   - {name: Proxy, type: select, proxies: [${JSON.stringify(name)}]}
@@ -552,14 +707,14 @@ proxy-groups:
     const parsed = parseYaml(result.body, { merge: true });
     expect(parsed.dns).toEqual({ enable: true });
     expect(parsed.proxies).toEqual([
-      { name: 'Merged', type: 'hysteria2', server, port: 60000, password: secret, ports: '60000-65530' }
+      { name: 'Merged', type: 'hysteria2', server, port: 60000, ports: '60000-60100', password: secret, 'hop-interval': '15-30' }
     ]);
     expect(parsed.base.proxies).toEqual([
-      { name: 'Merged', type: 'hysteria2', server, port: 60000, password: secret }
+      { name: 'Merged', type: 'hysteria2', server, port: 60000, ports: '60000-60100', password: secret }
     ]);
   });
 
-  it('reports exact error codes for strict error mode, missing/duplicate markers, non-array groups, and direct-only output', () => {
+  it('reports exact error codes for unusable sources, missing/duplicate markers, non-array groups, and direct-only output', () => {
     const catchCode = (fn: () => unknown) => {
       try {
         fn();
@@ -570,9 +725,7 @@ proxy-groups:
     };
 
     const badSource = catchCode(() =>
-      prepareClashConverterSource('vless://bad-no-port@example.invalid?security=reality#Bad', {
-        unverifiedBehavior: 'error'
-      })
+      prepareClashConverterSource('vless://bad-no-port@example.invalid?security=reality#Bad')
     ) as SubconverterCoreError;
     expect(badSource.code).toBe('clash_source_node_invalid');
     expect(badSource.details).toMatchObject({ nodeIndex: 1, protocol: 'vless' });
@@ -631,6 +784,81 @@ proxy-groups:
     ) as SubconverterCoreError;
     expect(exactDup.code).toBe('clash_node_marker_duplicate');
     expect(exactDup.details).toMatchObject({ nodeIndex: 1, protocol: 'vless' });
+  });
+
+  it.each(['top level', 'top level and inline', 'two inline providers'])(
+    'rejects a reused marker across %s with its original position', placement => {
+      const sourceText = `\ntrojan://first@${server}:${port}#First\n\nvless://${uuid}@${server}:${port}#Second`;
+      const prepared = prepareClashConverterSource(sourceText, { markerPrefix: fixedPrefix });
+      const name = readMarkedName(prepared.sourceText.split('\n')[1]!);
+      const node = { name, type: 'vless', server, port, uuid };
+      const copy = { ...node, name: name + ' copy' };
+      const pool = (proxy: typeof node) => ({ type: 'inline', payload: [proxy] });
+      const config = placement === 'top level'
+        ? { proxies: [node, copy] }
+        : placement === 'top level and inline'
+          ? { proxies: [node], 'proxy-providers': { Pool: pool(copy) } }
+          : { 'proxy-providers': { First: pool(node), Second: pool(copy) } };
+      expect(() => processClashProfile(stringifyYaml({ ...config, rules: ['MATCH,DIRECT'] }), {
+        sourceText, clashMarkers: prepared.clashMarkers
+      })).toThrowError(expect.objectContaining({
+        code: 'clash_node_marker_duplicate',
+        details: { sourceIndex: 3, nodeIndex: 2, protocol: 'vless' }
+      }));
+    }
+  );
+
+  it('reports all identity and fingerprint mismatches without serializing the credentials', () => {
+    const sourceText = `hy2://${secret}@${server}:${port}?pinSHA256=${'ab'.repeat(32)}#Test`;
+    const prepared = prepareClashConverterSource(sourceText, { markerPrefix: fixedPrefix });
+    const name = readMarkedName(prepared.sourceText);
+    const yaml = stringifyYaml({
+      proxies: [{ name, type: 'trojan', server: 'other.invalid', port: 443, password: 'changed' }],
+      rules: ['MATCH,' + name]
+    });
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      expect(() => processClashProfile(yaml, { sourceText, clashMarkers: prepared.clashMarkers }))
+        .toThrowError(expect.objectContaining({
+          code: 'clash_node_identity_mismatch',
+          details: {
+            sourceIndex: 0, nodeIndex: 1, protocol: 'hysteria2',
+            fields: ['protocol', 'server', 'port', 'credentials', 'fingerprint']
+          }
+        }));
+      expect(stringify.mock.calls.some(([value]) => Array.isArray(value) && value.includes(secret))).toBe(false);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it('counts a YAML alias as a second occurrence of the same marked proxy', () => {
+    const sourceText = `trojan://${secret}@${server}:${port}#Test`;
+    const prepared = prepareClashConverterSource(sourceText);
+    const name = readMarkedName(prepared.sourceText);
+    const node = { name, type: 'trojan', server, port, password: secret };
+    const yaml = stringifyYaml({
+      proxies: [node],
+      'proxy-providers': { Pool: { type: 'inline', payload: [node] } },
+      rules: ['MATCH,DIRECT']
+    });
+    expect(yaml).toContain('*a1');
+    expect(() => processClashProfile(yaml, { sourceText, clashMarkers: prepared.clashMarkers }))
+      .toThrowError(expect.objectContaining({ code: 'clash_node_marker_duplicate' }));
+  });
+
+  it('does not let an invalid inline name reuse a top-level marker via string coercion', () => {
+    const sourceText = `trojan://${secret}@${server}:${port}#Test`;
+    const prepared = prepareClashConverterSource(sourceText);
+    const name = readMarkedName(prepared.sourceText);
+    const node = { name, type: 'trojan', server, port, password: secret };
+    const yaml = stringifyYaml({
+      proxies: [node],
+      'proxy-providers': { Pool: { type: 'inline', payload: [{ ...node, name: [name] }] } },
+      rules: ['MATCH,DIRECT']
+    });
+    expect(() => processClashProfile(yaml, { sourceText, clashMarkers: prepared.clashMarkers }))
+      .toThrow(SubconverterCoreError);
   });
 
   it('strips top-level dns even when inherited through YAML merge keys (single, sequence, and nested)', () => {
@@ -722,12 +950,12 @@ rules:
     expect(parsed.rules).toEqual(['MATCH,全新名称（2）']);
   });
 
-  it('restores colon-separated Hysteria2 pinSHA256 and rejects VLESS/VMess proxies missing uuid', () => {
+  it('preserves converter-provided colon-separated Hysteria2 fingerprint and rejects VLESS/VMess proxies missing uuid', () => {
     const colonPin = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':');
     const hy2Link = `hy2://${secret}@${server}:${port}/?insecure=1&pinSHA256=${colonPin}#Hy2Colon`;
     const hy2Out = convertSingle(hy2Link, ([marked]) =>
       stringifyYaml({
-        proxies: [{ name: readMarkedName(marked!), type: 'hysteria2', server, port, password: secret }],
+        proxies: [{ name: readMarkedName(marked!), type: 'hysteria2', server, port, password: secret, fingerprint: colonPin }],
         'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [readMarkedName(marked!)] }],
         rules: ['MATCH,Proxy']
       })
@@ -768,7 +996,6 @@ rules:
     const lineB = `vless://${uuid}@b.example.invalid:${port}#日本 01`;
     const sourceText = `${lineA}\n${lineB}`;
     const prepared = prepareClashConverterSource(sourceText, {
-      unverifiedBehavior: 'error',
       markerPrefix: fixedPrefix
     });
     const [markedA, markedB] = prepared.sourceText.split('\n').map((line) => readMarkedName(line));
@@ -842,7 +1069,6 @@ rules:
       allowEmptyNodes: false,
       requireDirectProxies: true,
       maxDirectProxies: 2,
-      routingSafety: 'audit',
       transformSections: ({ proxies, proxyGroups }) => {
         expect(proxies.map((item) => item.name)).toEqual(['香港 01', '日本 01']);
         const firstGroup = proxyGroups[0] as { name: string; type: string; proxies: string[] };

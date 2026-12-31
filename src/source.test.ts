@@ -124,16 +124,6 @@ describe('encoding and source parsing edge cases', () => {
     expect(parseSourceConnection('trojan://secret@a.invalid:443?insecure=1&allowInsecure=true#T')?.skipVerify).toBe(true);
   });
 
-  it('parses both continuous and colon-separated Hysteria2 pinSHA256 fingerprints and ignores malformed values', () => {
-    const continuous = 'A1'.repeat(32);
-    const colonSeparated = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':');
-    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${continuous}#H1`)?.hysteria2Pin).toBe(continuous);
-    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${colonSeparated}#H2`)?.hysteria2Pin).toBe(colonSeparated);
-    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${encodeURIComponent(colonSeparated)}#H3`)?.hysteria2Pin).toBe(colonSeparated);
-    expect(parseSourceConnection('hy2://pw@a.invalid:443/?pinSHA256=A1:B2:C3#BadShort')?.hysteria2Pin).toBeUndefined();
-    expect(parseSourceConnection(`hy2://pw@a.invalid:443/?pinSHA256=${colonSeparated}:FF#BadLong`)?.hysteria2Pin).toBeUndefined();
-  });
-
   it('supports Hysteria2 query auth fallback while preferring userinfo', () => {
     expect(parseSourceConnection('hy2://edge.example.invalid:443?auth=query-secret#QueryAuth')).toMatchObject({
       type: 'hysteria2',
@@ -188,5 +178,31 @@ describe('encoding and source parsing edge cases', () => {
     );
     expect(snakeRateFallback?.hysteria2Up).toBe('500 Kbps');
     expect(snakeRateFallback?.hysteria2Down).toBe('200');
+  });
+
+  it('extracts valid Hysteria2 SHA-256 certificate pins with pinSHA256 priority', () => {
+    const pinA = 'ab'.repeat(32);
+    const pinAColon = Array(32).fill('AB').join(':');
+    const pinB = 'cd'.repeat(32);
+
+    expect(parseSourceConnection(`hy2://pw@edge.example.invalid:443?pinSHA256=${pinA}#Pin`)?.hysteria2Pin).toBe(pinA);
+    expect(parseSourceConnection(`hy2://pw@edge.example.invalid:443?fingerprint=${pinAColon}#ColonPin`)?.hysteria2Pin).toBe(pinAColon);
+    expect(
+      parseSourceConnection(`hy2://pw@edge.example.invalid:443?pinSHA256=${pinA}&fingerprint=${pinB}#Priority`)?.hysteria2Pin
+    ).toBe(pinA);
+    expect(
+      parseSourceConnection(`hy2://pw@edge.example.invalid:443?pinSHA256=&fingerprint=${pinB}#EmptyPrimary`)?.hysteria2Pin
+    ).toBe(pinB);
+    expect(
+      parseSourceConnection(`hy2://pw@edge.example.invalid:443?pinSHA256=${pinA}&pinSHA256=${pinAColon}#EquivalentDup`)?.hysteria2Pin
+    ).toBe(pinA);
+
+    // A bad pin makes the connection unverifiable, never silently unpinned.
+    expect(
+      parseSourceConnection(`hy2://pw@edge.example.invalid:443?pinSHA256=${pinA}&pinSHA256=${pinB}#Conflict`)
+    ).toBeUndefined();
+    expect(
+      parseSourceConnection('hy2://pw@edge.example.invalid:443?pinSHA256=not-a-sha256#Invalid')
+    ).toBeUndefined();
   });
 });

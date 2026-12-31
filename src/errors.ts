@@ -1,11 +1,9 @@
-import type { ClashRoutingIssue } from './clash-routing.js';
-
 export type SubconverterCoreErrorCode =
-  | 'clash_routing_unsafe'
   | 'hysteria2_ports_invalid'
   | 'hysteria2_ports_conflict'
+  | 'hysteria2_pin_invalid'
+  | 'hysteria2_pin_conflict'
   | 'hysteria2_url_invalid'
-  | 'clash_source_all_unverified'
   | 'clash_source_node_invalid'
   | 'clash_yaml_invalid'
   | 'clash_structure_invalid'
@@ -22,7 +20,6 @@ export type SubconverterCoreErrorCode =
   | 'clash_alias_error';
 
 export interface SubconverterCoreErrorDetails {
-  routingIssues?: ClashRoutingIssue[];
   /** 0-based index in the source lines array when applicable. */
   sourceIndex?: number;
   /** 1-based node position when applicable. */

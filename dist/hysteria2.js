@@ -78,27 +78,92 @@ export function parseHysteria2PortSettings(line) {
     const needsFixedPort = Boolean(portRange || !originalPort);
     return { uri, originalPort, portRange, queryRange, ports, needsFixedPort };
 }
+const SHA256_FINGERPRINT_PATTERN = /^(?:[a-f0-9]{64}|[a-f0-9]{2}(?::[a-f0-9]{2}){31})$/i;
+export function normalizeSha256Fingerprint(value) {
+    if (typeof value !== 'string')
+        return undefined;
+    const trimmed = value.trim();
+    if (!SHA256_FINGERPRINT_PATTERN.test(trimmed))
+        return undefined;
+    return trimmed.replaceAll(':', '').toLowerCase();
+}
+// Follow subconverter-ng's pinSHA256 precedence. Never downgrade a malformed
+// or conflicting active pin to an unpinned connection.
+export function readHysteria2Pin(query) {
+    for (const key of ['pinSHA256', 'fingerprint']) {
+        let first;
+        let canonical;
+        for (const raw of query.getAll(key)) {
+            const value = raw.trim();
+            if (!value)
+                continue;
+            const normalized = normalizeSha256Fingerprint(value);
+            if (!normalized) {
+                throw new SubconverterCoreError('hysteria2_pin_invalid', `Hysteria2 的 ${key} 证书指纹无效，请填写 SHA-256 指纹`);
+            }
+            if (canonical && canonical !== normalized) {
+                throw new SubconverterCoreError('hysteria2_pin_conflict', `Hysteria2 的 ${key} 证书指纹重复且不一致`);
+            }
+            first ??= value;
+            canonical = normalized;
+        }
+        if (first)
+            return first;
+    }
+    return undefined;
+}
+function decodeQueryComponent(value) {
+    try {
+        return decodeURIComponent(value.replaceAll('+', ' '));
+    }
+    catch {
+        return value;
+    }
+}
+const placeholderKeys = ['mport', 'ports', 'pinSHA256', 'fingerprint'];
+function isEmptyQueryPlaceholder(part) {
+    const eq = part.indexOf('=');
+    const key = decodeQueryComponent(eq < 0 ? part : part.slice(0, eq));
+    if (!placeholderKeys.includes(key))
+        return false;
+    const value = eq < 0 ? '' : part.slice(eq + 1);
+    return !decodeQueryComponent(value).trim();
+}
 /**
  * Prepares a Hysteria2 share link for subconverter-ng:
  * - If the port is omitted, defaults to :443 (per Hysteria2 URI spec).
  * - If the authority contains a port range (e.g. :20000-20100), splits it into
  *   the first fixed port plus ?mport=20000-20100.
+ * - Validates certificate pins and drops blank port and pin placeholders
+ *   so Go's url.Values.Get can see a later valid value.
  * - Otherwise returns the original link untouched.
  */
 export function prepareHysteria2ClashLink(line) {
-    const settings = parseHysteria2PortSettings(line);
-    return settings ? formatHysteria2ClashLink(line, settings) : line;
+    return prepareHysteria2Copy(line)?.link ?? line;
 }
-/** Used internally when the caller also needs the parsed URL and verified range. */
-export function formatHysteria2ClashLink(line, settings) {
+/** Validate the effective pin before any link can be passed through unmarked. */
+export function prepareHysteria2Copy(line) {
+    const settings = parseHysteria2PortSettings(line);
+    if (!settings)
+        return undefined;
+    const pin = readHysteria2Pin(settings.uri.searchParams);
+    return { link: formatHysteria2ClashLink(line, settings), uri: settings.uri, pin };
+}
+function formatHysteria2ClashLink(line, settings) {
     const { uri, ports } = settings;
     // Go's net/url ignores query arguments containing literal semicolons.
     // Escape only the query credential in the temporary converter copy.
     const fixAuth = !uri.username && uri.search.includes(';') && uri.searchParams.has('auth');
-    if (!settings.needsFixedPort && !fixAuth)
+    const hasPlaceholder = placeholderKeys.some(key => uri.searchParams.getAll(key).some(value => !value.trim()));
+    if (!settings.needsFixedPort && !fixAuth && !hasPlaceholder)
         return line;
-    if (fixAuth) {
-        uri.search = uri.search.slice(1).split('&').map(part => part.startsWith('auth=') ? part.replaceAll(';', '%3B') : part).join('&');
+    if (fixAuth || hasPlaceholder) {
+        const parts = uri.search.slice(1).split('&').flatMap(part => {
+            if (hasPlaceholder && isEmptyQueryPlaceholder(part))
+                return [];
+            return [fixAuth && part.startsWith('auth=') ? part.replaceAll(';', '%3B') : part];
+        });
+        uri.search = parts.join('&');
     }
     if (settings.needsFixedPort && ports) {
         uri.searchParams.set('mport', ports);

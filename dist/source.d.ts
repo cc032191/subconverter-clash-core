@@ -14,7 +14,6 @@ export interface ParsedSourceConnection {
     /** Explicit TLS certificate verification skip flag; undefined means defer to converter. */
     skipVerify?: boolean;
     ipVersion?: string;
-    hysteria2Ports?: string;
     hysteria2Pin?: string;
     hysteria2HopInterval?: string;
     hysteria2Up?: string;

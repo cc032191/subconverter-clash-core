@@ -102,4 +102,40 @@ describe('Hysteria2 port handling', () => {
     expect(prepareHysteria2ClashLink(link)).toBe(link);
     expect(parseHysteria2PortSettings(link + '&mport=4000,5000-5100')?.ports).toBe('4000,5000-5100');
   });
+
+  it('strips empty or blank mport/ports placeholders before conversion while preserving valid values and other params', () => {
+    const dupEmptyPorts = prepareHysteria2ClashLink('hy2://pw@edge.invalid:443?ports=&ports=3000#Hy2');
+    expect(dupEmptyPorts).toBe('hy2://pw@edge.invalid:443?ports=3000#Hy2');
+    expect(prepareHysteria2ClashLink(dupEmptyPorts)).toBe(dupEmptyPorts);
+
+    expect(prepareHysteria2ClashLink('hy2://pw@edge.invalid:443?mport=&mport=3000#Hy2'))
+      .toBe('hy2://pw@edge.invalid:443?mport=3000#Hy2');
+    expect(prepareHysteria2ClashLink('hy2://pw@edge.invalid:443?mport=%20&ports=3000#Hy2'))
+      .toBe('hy2://pw@edge.invalid:443?ports=3000#Hy2');
+    expect(prepareHysteria2ClashLink('hy2://pw@edge.invalid:443?ports=+&ports=3000#Hy2'))
+      .toBe('hy2://pw@edge.invalid:443?ports=3000#Hy2');
+    expect(prepareHysteria2ClashLink('hy2://pw@edge.invalid:443?ports&ports=3000#Hy2'))
+      .toBe('hy2://pw@edge.invalid:443?ports=3000#Hy2');
+    expect(prepareHysteria2ClashLink('hy2://pw@edge.invalid:443?ports=#Hy2'))
+      .toBe('hy2://pw@edge.invalid:443#Hy2');
+
+    // Keeps unrelated parameters verbatim and combines cleanly with query auth escaping and authority port ranges.
+    expect(
+      prepareHysteria2ClashLink('hy2://pw@edge.invalid:443?sni=a.invalid&ports=&ports=3000&obfs-password=a+b%20c#Hy2')
+    ).toBe('hy2://pw@edge.invalid:443?sni=a.invalid&ports=3000&obfs-password=a+b%20c#Hy2');
+    expect(
+      prepareHysteria2ClashLink('hy2://edge.invalid:443?auth=x;y&ports=&ports=3000#Hy2')
+    ).toBe('hy2://edge.invalid:443?auth=x%3By&ports=3000#Hy2');
+
+    const rangeWithEmptyPorts = new URL(
+      prepareHysteria2ClashLink('hy2://pw@edge.invalid:2000-2010?ports=&sni=a.invalid#Hy2')
+    );
+    expect(rangeWithEmptyPorts.port).toBe('2000');
+    expect(rangeWithEmptyPorts.searchParams.getAll('ports')).toEqual([]);
+    expect(rangeWithEmptyPorts.searchParams.get('mport')).toBe('2000-2010');
+
+    // Identical non-empty duplicate params have no empty placeholder and stay untouched.
+    const identicalDup = 'hy2://pw@edge.invalid:443?ports=2000&ports=2000#Hy2';
+    expect(prepareHysteria2ClashLink(identicalDup)).toBe(identicalDup);
+  });
 });

@@ -1,16 +1,11 @@
 import { type Document, type Node } from 'yaml';
 import type { ClashCoverage } from './coverage.js';
-import { type ClashRoutingIssue, type ClashRoutingOptions, type ClashRoutingSafety } from './clash-routing.js';
 import { type ParsedSourceConnection } from './source.js';
 /**
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export declare const CLASH_RENDERER_VERSION = 7;
-export interface UnverifiedClashSource {
-    name: string;
-    reason: string;
-}
+export declare const CLASH_RENDERER_VERSION = 16;
 export interface ClashMarkerEntry {
     /** 0-based index in the input line list. */
     lineIndex: number;
@@ -24,27 +19,16 @@ export interface ClashMarkers {
     prefix: string;
     /** Keyed by marker token (e.g. `_123456789012345_1_`). */
     entries: ReadonlyMap<string, ClashMarkerEntry>;
-    /** Keyed by 0-based line index. */
-    unverified?: ReadonlyMap<number, UnverifiedClashSource>;
 }
 export interface PreparedClashSource {
     sourceText: string;
     clashMarkers: ClashMarkers | undefined;
 }
 export interface PrepareClashSourceOptions {
-    /**
-     * How to handle lines that cannot be verified locally:
-     * - `'skip'`: omit unverifiable lines from conversion and record them in coverage; fail if all lines are unverifiable.
-     * - `'passthrough'`: keep unverifiable lines in the source text without markers.
-     * - `'error'`: throw `clash_source_node_invalid` immediately on any unverifiable line.
-     */
-    unverifiedBehavior?: 'skip' | 'passthrough' | 'error';
     /** Optional deterministic marker prefix (primarily for tests). */
     markerPrefix?: string;
 }
-export interface ProcessClashProfileOptions extends ClashRoutingOptions {
-    /** Opt in for full client profiles. Disabled by default for existing integrations and proxy lists. */
-    routingSafety?: ClashRoutingSafety;
+export interface ProcessClashProfileOptions {
     /** Allow an explicit source flag to enable skip-cert-verify even if the converter did not. */
     restoreInsecure?: boolean;
     /** Original raw source text (before markers) used to compute coverage and missing line names. */
@@ -101,8 +85,6 @@ export type ClashSectionTransform = (sections: {
 export interface ClashConversionResult {
     body: string;
     coverage: ClashCoverage | null;
-    /** Present when audit or strict mode was requested. */
-    routingIssues?: ClashRoutingIssue[];
 }
 /**
  * Materializes any YAML aliases that reference anchors inside `targetNode`

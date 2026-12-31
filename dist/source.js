@@ -1,5 +1,5 @@
 import { decodeBase64Utf8, decodeSudokuShortLink, isRecord, parseNodeDisplayName, readFragmentName, safeDecodeURIComponent } from './encoding.js';
-import { firstPortInList, formatHysteria2ClashLink, isHysteria2Protocol, normalizePortList, parseHysteria2PortSettings, readHysteria2Ports } from './hysteria2.js';
+import { firstPortInList, isHysteria2Protocol, normalizePortList, prepareHysteria2Copy, readHysteria2Pin } from './hysteria2.js';
 import { markSsr, markVmess } from './markers.js';
 export const LOCAL_PROXY_TYPES = new Set([
     'direct',
@@ -45,12 +45,21 @@ const VALID_IP_VERSIONS = new Set([
     'ipv6-prefer'
 ]);
 const PROTOCOL_ALIASES = {
+    hy: 'hysteria',
     hy2: 'hysteria2',
     sq: 'shadowquic',
     shadowsocks: 'ss',
     https: 'http',
-    socks: 'socks5'
+    socks: 'socks5',
+    socks4: 'socks5',
+    socks4a: 'socks5',
+    socks5h: 'socks5'
 };
+// VMess and SSR have dedicated payload parsers before the URL path.
+const URL_PROXY_TYPES = new Set([
+    'ss', 'vless', 'trojan', 'anytls', 'hysteria', 'hysteria2', 'tuic',
+    'sudoku', 'shadowquic', 'http', 'socks5', 'ssh', 'snell'
+]);
 export function normalizeProtocolType(type) {
     const lower = type.trim().toLowerCase();
     return Object.hasOwn(PROTOCOL_ALIASES, lower) ? PROTOCOL_ALIASES[lower] : lower;
@@ -242,18 +251,20 @@ function extractCommonParameters(source, tls) {
  * Returns `undefined` when the link cannot be parsed or verified locally.
  */
 export function parseSourceConnection(rawLine) {
-    return readConnection(rawLine);
+    return readConnection(canonicalSourceLink(rawLine));
+}
+function canonicalSourceLink(rawLine) {
+    // The 0.20.0 share-link registry recognizes ss://, including legacy Base64.
+    return rawLine.trim().replace(/^shadowsocks:\/\//i, 'ss://');
 }
 // Retain parsed bodies only for the duration of a single preparation step.
 export function prepareSourceCopy(line) {
-    const hy2 = parseHysteria2PortSettings(line);
-    const copy = { link: hy2 ? formatHysteria2ClashLink(line, hy2) : line, hy2 };
+    const copy = prepareHysteria2Copy(line) ?? { link: canonicalSourceLink(line) };
     const connection = readConnection(copy.link, copy);
     return { link: copy.link, mark: copy.mark, connection };
 }
-function readConnection(rawLine, copy) {
-    const line = rawLine.trim();
-    if (!line)
+function readConnection(line, copy) {
+    if (!/^[a-z][a-z\d+.-]*:\/\//i.test(line))
         return undefined;
     try {
         if (/^vmess:\/\//i.test(line)) {
@@ -340,28 +351,28 @@ function readConnection(rawLine, copy) {
         const legacySeparator = decodedLegacySs?.lastIndexOf('@') ?? -1;
         if (isLegacySs && legacySeparator < 1)
             return undefined;
-        const uri = copy?.hy2?.uri ?? new URL(isLegacySs ? `ss://${decodedLegacySs.slice(legacySeparator + 1)}` : line);
+        const uri = copy?.uri ?? new URL(isLegacySs ? `ss://${decodedLegacySs.slice(legacySeparator + 1)}` : line);
         const protocol = uri.protocol.slice(0, -1).toLowerCase();
         const type = normalizeProtocolType(protocol);
-        if (!type || LOCAL_PROXY_TYPES.has(type))
+        // HTTP proxy identities can be parsed separately. A web URL in a list
+        // of share links would be silently dropped by subconverter-ng 0.20.0.
+        if (!URL_PROXY_TYPES.has(type) || (copy && type === 'http'))
             return undefined;
         const server = normalizeHost(uri.hostname);
         if (!server)
             return undefined;
         const security = (uri.searchParams.get('security') ?? uri.searchParams.get('tls') ?? '').toLowerCase();
         const tls = TLS_PROTOCOLS.has(type) || protocol === 'https' || ['tls', '1', 'true'].includes(security);
-        // These two parsers require a port even for TLS links.
-        if ((type === 'shadowquic' || type === 'sudoku') && !uri.port)
-            return undefined;
-        const port = uri.port || (tls ? '443' : protocol === 'http' ? '80' : '');
+        // TLS alone does not supply a missing port to the converter.
+        const port = uri.port || (type === 'hysteria2' || protocol === 'https' ? '443' : protocol === 'http' ? '80' : '');
         if (!isValidPort(port))
             return undefined;
         const user = safeDecodeURIComponent(uri.username);
         const password = safeDecodeURIComponent(uri.password);
-        if (type === 'shadowquic' && (!user || !password || user.includes('\0') || password.includes('\0'))) {
+        if ((type === 'shadowquic' || type === 'tuic') && (!user || !password || user.includes('\0') || password.includes('\0'))) {
             return undefined;
         }
-        if (type === 'sudoku' && !user)
+        if (['sudoku', 'snell', 'trojan', 'anytls', 'ssh'].includes(type) && !user)
             return undefined;
         let credential;
         if (type === 'ss') {
@@ -371,7 +382,7 @@ function readConnection(rawLine, copy) {
                     ? `${user}:${password}`
                     : decodeBase64Utf8(user);
             const separator = ssAuth.indexOf(':');
-            if (separator < 1)
+            if (separator < 1 || separator === ssAuth.length - 1)
                 return undefined;
             credential = `${ssAuth.slice(0, separator).toLowerCase()}\0${ssAuth.slice(separator + 1)}`;
         }
@@ -382,39 +393,32 @@ function readConnection(rawLine, copy) {
             const userinfo = password ? `${user}:${password}` : user;
             credential = userinfo || (uri.searchParams.get('auth') ?? '');
         }
-        else if (type === 'sudoku') {
+        else if (type === 'sudoku' || type === 'snell') {
             credential = user;
         }
-        else if (type === 'vless' || type === 'vmess') {
+        else if (type === 'vless') {
             credential = user.toLowerCase();
         }
         else if (type === 'tuic') {
             credential = `${user.toLowerCase()}\0${password}`;
         }
-        else if (type === 'http' || type === 'socks5' || type === 'shadowquic') {
+        else if (type === 'http' || type === 'socks5' || type === 'shadowquic' || type === 'ssh') {
             credential = `${user}\0${password}`;
         }
         else {
             credential = password ? `${user}:${password}` : user;
         }
-        if ((type === 'vless' || type === 'trojan' || type === 'anytls' || type === 'hysteria2' || type === 'hysteria')
-            && !credential) {
+        if (!credential)
             return undefined;
-        }
         // Reality still requires an explicit port, even when reading TLS flags.
         const common = extractCommonParameters(uri.searchParams, tls || (type === 'vless' && security === 'reality'));
-        let hysteria2Ports;
         let hysteria2Pin;
         let hysteria2HopInterval;
         let hysteria2Up;
         let hysteria2Down;
         if (isHysteria2Protocol(type)) {
-            hysteria2Ports = copy?.hy2 ? copy.hy2.ports : readHysteria2Ports(uri);
-            const pins = uri.searchParams.getAll(uri.searchParams.get('pinSHA256') ? 'pinSHA256' : 'fingerprint');
-            if (pins.length === 1 && /^(?:[a-f0-9]{64}|[a-f0-9]{2}(?::[a-f0-9]{2}){31})$/i.test(pins[0])) {
-                hysteria2Pin = pins[0];
-            }
             const query = uri.searchParams;
+            hysteria2Pin = copy?.uri ? copy.pin : readHysteria2Pin(query);
             const interval = parseHysteria2HopInterval(readFirstNonEmptyQuery(query, ['hop-interval', 'hop_interval', 'hopInterval']));
             if (interval !== undefined) {
                 hysteria2HopInterval = interval;
@@ -430,7 +434,6 @@ function readConnection(rawLine, copy) {
             credential,
             name: parseNodeDisplayName(line, ''),
             ...common,
-            ...(hysteria2Ports !== undefined ? { hysteria2Ports } : {}),
             ...(hysteria2Pin !== undefined ? { hysteria2Pin } : {}),
             ...(hysteria2HopInterval !== undefined ? { hysteria2HopInterval } : {}),
             ...(hysteria2Up !== undefined ? { hysteria2Up } : {}),
@@ -479,14 +482,14 @@ function extractConvertedProxyCredential(type, proxy) {
     if (type === 'sudoku') {
         return String(proxy.key ?? '');
     }
-    if (type === 'http' || type === 'socks5' || type === 'shadowquic') {
+    if (type === 'snell') {
+        return String(proxy.psk ?? '');
+    }
+    if (type === 'http' || type === 'socks5' || type === 'shadowquic' || type === 'ssh') {
         return `${String(proxy.username ?? '')}\0${String(proxy.password ?? '')}`;
     }
     if (type === 'hysteria') {
         return String(proxy['auth-str'] ?? proxy.auth_str ?? '');
-    }
-    if (isHysteria2Protocol(type)) {
-        return String(proxy.password ?? proxy.auth ?? '');
     }
     return String(proxy.password ?? '');
 }
@@ -506,17 +509,39 @@ export function diffConnectionIdentity(expected, actual) {
     return fields;
 }
 export function describeUnverifiedSourceLine(line) {
-    const protocol = /^[a-z\d+.-]{1,32}(?=:\/\/)/i.exec(line)?.[0]?.toUpperCase() ?? '未知协议';
-    if (protocol === 'VLESS') {
-        try {
-            const url = new URL(line);
-            if (url.searchParams.get('security') === 'reality' && !url.port) {
-                return 'VLESS Reality 缺少明确端口，请填写线路实际使用的端口';
-            }
+    const protocol = /^[a-z][a-z\d+.-]{0,31}(?=:\/\/)/i.exec(line.trim())?.[0]?.toUpperCase();
+    if (!protocol)
+        return '无法识别分享链接的协议，请检查链接开头';
+    const type = normalizeProtocolType(protocol);
+    if (type === 'vmess')
+        return 'VMess 分享内容无法核对，请检查编码、地址、端口和 UUID';
+    if (type === 'ssr' || type === 'sudoku')
+        return `${protocol} 分享内容无法核对，请检查编码、地址、端口和凭据`;
+    if (type === 'http')
+        return '请提供单条节点分享链接，不能直接使用 HTTP 或 HTTPS 地址';
+    if (!URL_PROXY_TYPES.has(type))
+        return `暂时无法核对 ${protocol} 协议的分享链接`;
+    try {
+        const url = new URL(line);
+        if (!url.hostname)
+            return `${protocol} 缺少服务器地址`;
+        if (!url.port && type !== 'hysteria2') {
+            const label = type === 'vless' && url.searchParams.get('security') === 'reality' ? 'VLESS Reality' : protocol;
+            return `${label} 缺少明确端口，请填写线路实际使用的端口`;
         }
-        catch {
-            // Fall through to generic message.
-        }
+        if (type === 'vless' && !url.username)
+            return 'VLESS 缺少 UUID';
+        if (type === 'tuic')
+            return 'TUIC 无法核对，请检查 UUID 和密码';
+        if (type === 'shadowquic')
+            return 'ShadowQUIC 无法核对，请检查用户名和密码';
+        if (type === 'ss')
+            return 'SS 无法核对，请检查加密方式和密码';
+        if (!url.username)
+            return `${protocol} 缺少密码或认证信息`;
+    }
+    catch {
+        return `${protocol} 地址或端口格式无法识别`;
     }
     return `${protocol} 分享链接暂无法核对，请检查端口和链接写法，或重新导出线路`;
 }
