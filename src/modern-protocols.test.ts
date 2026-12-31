@@ -74,7 +74,7 @@ describe('subconverter-ng 0.20 Clash links', () => {
     expect(parse(result.body).proxies).toMatchObject([
       { name: '短链接', 'table-type': 'prefer_ascii' },
       { name: 'SQ', 'skip-cert-verify': false },
-      { name: 'HY', ports: '1000,2000-3000', up: '1500 Mbps', 'hop-interval': '15-30', obfs: 'gecko', 'bbr-profile': 'standard' },
+      { name: 'HY', ports: '1000/2000-3000', up: '1500 Mbps', 'hop-interval': '15-30', obfs: 'gecko', 'bbr-profile': 'standard' },
       { name: 'VL', encryption: 'example', udp: true }
     ]);
     expect(CLASH_RENDERER_VERSION).toBeGreaterThanOrEqual(5);
@@ -92,5 +92,88 @@ describe('subconverter-ng 0.20 Clash links', () => {
     })).toThrowError(expect.objectContaining({
       code: 'clash_node_identity_mismatch', details: expect.objectContaining({ fields: ['credentials'] })
     }));
+  });
+
+  it('matches Hysteria2 query auth and preserves upstream hop_interval over hopInterval end-to-end', () => {
+    const sourceText = [
+      `hy2://${server}?auth=query-pw#Hy2QueryAuth`,
+      `hy2://pw@${server}:443?ports=1000-2000&hopInterval=30&hop_interval=10&mport=&up=&upmbps=10mbps#Hy2Precedence`
+    ].join('\n');
+    const prepared = prepareClashConverterSource(sourceText, { unverifiedBehavior: 'error' });
+    const names = prepared.sourceText.split('\n').map(line => parseNodeDisplayName(line));
+    const converted = stringify({
+      proxies: [
+        { name: names[0], type: 'hysteria2', server, port: 443, password: 'query-pw' },
+        {
+          name: names[1],
+          type: 'hysteria2',
+          server,
+          port: 443,
+          password: 'pw',
+          ports: '1000-2000',
+          'hop-interval': '10',
+          up: '10mbps'
+        }
+      ],
+      rules: ['MATCH,DIRECT']
+    });
+    const result = processClashProfile(converted, { sourceText, clashMarkers: prepared.clashMarkers });
+    expect(result.coverage).toEqual({ total: 2, missing: [] });
+    expect(parse(result.body).proxies).toMatchObject([
+      { name: 'Hy2QueryAuth', password: 'query-pw', port: 443 },
+      { name: 'Hy2Precedence', ports: '1000-2000', 'hop-interval': '10', up: '10 Mbps' }
+    ]);
+  });
+
+  it('skips invalid Hysteria2 port lines in skip mode instead of aborting the whole subscription', () => {
+    const sourceText = [
+      `vless://abc@${server}:443?security=tls#GoodVLESS`,
+      `hy2://pw@${server}:443?ports=0#ZeroPortHy2`,
+      `hy2://pw@${server}:443?mport=2000&ports=3000#ConflictHy2`
+    ].join('\n');
+    const prepared = prepareClashConverterSource(sourceText, { unverifiedBehavior: 'skip' });
+    const markedLines = prepared.sourceText.split('\n').filter(Boolean);
+    expect(markedLines).toHaveLength(1);
+    const vlessName = parseNodeDisplayName(markedLines[0]!);
+    const converted = stringify({
+      proxies: [{ name: vlessName, type: 'vless', server, port: 443, uuid: 'abc' }],
+      rules: ['MATCH,DIRECT']
+    });
+    const result = processClashProfile(converted, { sourceText, clashMarkers: prepared.clashMarkers });
+    expect(result.coverage).toEqual({
+      total: 3,
+      missing: [
+        {
+          index: 2,
+          name: 'ZeroPortHy2',
+          reason: expect.stringContaining('ports')
+        },
+        {
+          index: 3,
+          name: 'ConflictHy2',
+          reason: expect.stringContaining('冲突')
+        }
+      ]
+    });
+
+    // When all lines are invalid Hysteria2 nodes in skip mode, still fail with clash_source_all_unverified.
+    let caughtAll: unknown;
+    try {
+      prepareClashConverterSource(`hy2://pw@${server}:443?ports=0#OnlyBad`, { unverifiedBehavior: 'skip' });
+    } catch (error) {
+      caughtAll = error;
+    }
+    expect(caughtAll).toMatchObject({ code: 'clash_source_all_unverified' });
+
+    // Error mode and passthrough mode must still throw the specific Hysteria2 error code.
+    for (const behavior of ['error', 'passthrough'] as const) {
+      let caught: unknown;
+      try {
+        prepareClashConverterSource(`hy2://pw@${server}:443?ports=0#Bad`, { unverifiedBehavior: behavior });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject({ code: 'hysteria2_ports_invalid' });
+    }
   });
 });

@@ -51,7 +51,7 @@ export function injectClashMarkerIntoLink(link, type, labeledName) {
         if (!isRecord(parsed)) {
             throw new Error('Invalid VMess payload');
         }
-        return 'vmess://' + encodeBase64Utf8(JSON.stringify({ ...parsed, ps: labeledName }));
+        return markVmess(parsed, labeledName);
     }
     if (type === 'ssr') {
         const decoded = decodeBase64Utf8(core.slice('ssr://'.length));
@@ -59,8 +59,14 @@ export function injectClashMarkerIntoLink(link, type, labeledName) {
         const connection = separator < 0 ? decoded : decoded.slice(0, separator);
         const query = separator < 0 ? '' : decoded.slice(separator + 2);
         const params = new URLSearchParams(query);
-        params.set('remarks', encodeBase64UrlUtf8(labeledName));
-        return 'ssr://' + encodeBase64UrlUtf8(`${connection}/?${params.toString()}`);
+        return markSsr(connection, params, labeledName);
     }
     return `${core}#${encodeURIComponent(sanitizeSurrogates(labeledName))}`;
+}
+export function markVmess(parsed, label) {
+    return 'vmess://' + encodeBase64Utf8(JSON.stringify({ ...parsed, ps: label }));
+}
+export function markSsr(connection, params, label) {
+    params.set('remarks', encodeBase64UrlUtf8(label));
+    return 'ssr://' + encodeBase64UrlUtf8(`${connection}/?${params.toString()}`);
 }

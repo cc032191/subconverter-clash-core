@@ -8,7 +8,8 @@ import {
   sanitizeSurrogates
 } from './encoding.js';
 import { SubconverterCoreError } from './errors.js';
-import { isHysteria2Protocol, prepareHysteria2ClashLink } from './hysteria2.js';
+import { checkClashRouting, type ClashRoutingIssue, type ClashRoutingOptions, type ClashRoutingSafety } from './clash-routing.js';
+import { isHysteria2Protocol, normalizePortList } from './hysteria2.js';
 import {
   createClashMarkerPattern,
   createClashMarkerPrefix,
@@ -24,7 +25,7 @@ import {
   extractConvertedProxyConnection,
   LOCAL_PROXY_TYPES,
   normalizeProtocolType,
-  parseSourceConnection,
+  prepareSourceCopy,
   UDP_DEFAULT_PROTOCOLS,
   type ParsedSourceConnection
 } from './source.js';
@@ -33,7 +34,7 @@ import {
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export const CLASH_RENDERER_VERSION = 5;
+export const CLASH_RENDERER_VERSION = 7;
 
 const CLASH_BUILTINS = new Set([
   'DIRECT',
@@ -87,7 +88,11 @@ export interface PrepareClashSourceOptions {
   markerPrefix?: string;
 }
 
-export interface ProcessClashProfileOptions {
+export interface ProcessClashProfileOptions extends ClashRoutingOptions {
+  /** Opt in for full client profiles. Disabled by default for existing integrations and proxy lists. */
+  routingSafety?: ClashRoutingSafety;
+  /** Allow an explicit source flag to enable skip-cert-verify even if the converter did not. */
+  restoreInsecure?: boolean;
   /** Original raw source text (before markers) used to compute coverage and missing line names. */
   sourceText: string;
   /** Markers produced by `prepareClashConverterSource`. */
@@ -145,6 +150,8 @@ export type ClashSectionTransform = (sections: {
 export interface ClashConversionResult {
   body: string;
   coverage: ClashCoverage | null;
+  /** Present when audit or strict mode was requested. */
+  routingIssues?: ClashRoutingIssue[];
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -218,11 +225,20 @@ export function prepareClashConverterSource(
     }
     sourcePosition++;
 
-    let prepared: string;
+    let copy: ReturnType<typeof prepareSourceCopy>;
     try {
-      prepared = prepareHysteria2ClashLink(trimmed);
+      copy = prepareSourceCopy(trimmed);
     } catch (error) {
       if (error instanceof SubconverterCoreError) {
+        if (unverifiedBehavior === 'skip') {
+          const reason = sanitizeSingleLineText(error.message, 90);
+          firstUnverified ??= { lineIndex, reason };
+          unverified.set(lineIndex, {
+            name: parseNodeDisplayName(trimmed, ''),
+            reason
+          });
+          continue;
+        }
         throw new SubconverterCoreError(error.code, error.message, {
           ...error.details,
           sourceIndex: lineIndex,
@@ -233,7 +249,7 @@ export function prepareClashConverterSource(
       throw error;
     }
 
-    const connection = parseSourceConnection(prepared);
+    const { link: prepared, connection } = copy;
     if (!connection?.server || LOCAL_PROXY_TYPES.has(connection.type)) {
       if (unverifiedBehavior === 'error') {
         const protocol = /^[a-z\d+.-]{1,32}(?=:\/\/)/i.exec(prepared)?.[0]?.toLowerCase() ?? 'other';
@@ -266,7 +282,7 @@ export function prepareClashConverterSource(
       connection,
       labeledName
     });
-    taggedLines.push(injectClashMarkerIntoLink(prepared, connection.type, labeledName));
+    taggedLines.push(copy.mark ? copy.mark(labeledName) : injectClashMarkerIntoLink(prepared, connection.type, labeledName));
   }
 
   if (entries.size === 0) {
@@ -493,10 +509,19 @@ function validatePartialClashReferences(config: Record<string, unknown>): void {
   }
 }
 
+function sameBandwidth(converted: unknown, source: string): boolean {
+  const raw = String(converted ?? '');
+  if (raw === source) return true;
+  if (!/^\d+(?:\s*[KMGT]?[Bb]ps)?$/.test(raw)) return false;
+  const comparable = (rate: string) => rate.replace(/\s+/g, '').replace(/Mbps$/, '');
+  return comparable(raw) === comparable(source);
+}
+
 function restoreProxyFields(
   proxy: Record<string, unknown>,
   original: ParsedSourceConnection,
-  converted: ParsedSourceConnection
+  converted: ParsedSourceConnection,
+  restoreInsecure: boolean
 ): Record<string, unknown> {
   const changes: Record<string, unknown> = {};
 
@@ -510,9 +535,9 @@ function restoreProxyFields(
     changes.udp = true;
   }
 
-  // 2. Certificate verification: only override when explicitly specified in source link;
-  // otherwise defer to the converter default.
-  if (original.skipVerify !== undefined && proxy['skip-cert-verify'] !== original.skipVerify) {
+  // 2. Never weaken the converter's certificate checks without explicit opt-in.
+  if ((original.skipVerify === false || (original.skipVerify === true && restoreInsecure))
+      && proxy['skip-cert-verify'] !== original.skipVerify) {
     changes['skip-cert-verify'] = original.skipVerify;
   }
 
@@ -522,19 +547,30 @@ function restoreProxyFields(
   }
 
   // 4. Hysteria2 parameters: ports, fingerprint, hop-interval, up/down, auth -> password.
-  if (original.hysteria2Ports !== undefined && proxy.ports !== original.hysteria2Ports) {
+  if (original.hysteria2Ports !== undefined && proxy.ports !== original.hysteria2Ports
+      && !(typeof proxy.ports === 'string' && /^[\d,/-]+$/.test(proxy.ports)
+        && normalizePortList(proxy.ports) === original.hysteria2Ports)) {
     changes.ports = original.hysteria2Ports;
   }
   if (original.hysteria2Pin !== undefined && proxy.fingerprint !== original.hysteria2Pin) {
-    changes.fingerprint = original.hysteria2Pin;
+    const received = String(proxy.fingerprint ?? '').replaceAll(':', '').toLowerCase();
+    if (/^[a-f\d]{64}$/.test(received)) {
+      if (received !== original.hysteria2Pin.replaceAll(':', '').toLowerCase()) {
+        throw new SubconverterCoreError('clash_node_identity_mismatch', '订阅转换失败', {
+          protocol: converted.type, fields: ['fingerprint']
+        });
+      }
+    } else {
+      changes.fingerprint = original.hysteria2Pin;
+    }
   }
   if (original.hysteria2HopInterval !== undefined && String(proxy['hop-interval'] ?? '') !== original.hysteria2HopInterval) {
     changes['hop-interval'] = original.hysteria2HopInterval;
   }
-  if (original.hysteria2Up !== undefined && String(proxy.up ?? '') !== original.hysteria2Up) {
+  if (original.hysteria2Up !== undefined && !sameBandwidth(proxy.up, original.hysteria2Up)) {
     changes.up = original.hysteria2Up;
   }
-  if (original.hysteria2Down !== undefined && String(proxy.down ?? '') !== original.hysteria2Down) {
+  if (original.hysteria2Down !== undefined && !sameBandwidth(proxy.down, original.hysteria2Down)) {
     changes.down = original.hysteria2Down;
   }
   if (isHysteria2Protocol(converted.type)) {
@@ -839,7 +875,9 @@ export function processClashProfile(
   const { document, config } = readClashDocument(converted, maxAliasCount);
   validateClashConfig(config, {
     allowEmptyNodes,
-    requireRoutingSurface,
+    // Strict mode validates the actual routes after transforms and supplies
+    // a specific diagnostic for missing rules. Keep legacy validation in audit.
+    requireRoutingSurface: requireRoutingSurface && options.routingSafety !== 'strict',
     requireDirectProxies,
     maxDirectProxies,
     markers
@@ -870,7 +908,7 @@ export function processClashProfile(
       continue;
     }
     const matched = matcher.match(convertedNode);
-    const restored = restoreProxyFields(proxy, matched.connection, convertedNode);
+    const restored = restoreProxyFields(proxy, matched.connection, convertedNode, options.restoreInsecure === true);
     indexedProxies.push({ order: matched.lineIndex, marker: matched.marker, proxy: restored });
   }
 
@@ -905,7 +943,7 @@ export function processClashProfile(
         }
         if (!matcher) return proxy;
         const matched = matcher.match(convertedNode);
-        return restoreProxyFields(proxy, matched.connection, convertedNode);
+        return restoreProxyFields(proxy, matched.connection, convertedNode, options.restoreInsecure === true);
       });
       if (updatedPayload.some((proxy, index) => proxy !== originalPayload[index])) {
         nextProviders ??= { ...providers };
@@ -967,6 +1005,27 @@ export function processClashProfile(
     }
   }
 
+  // Only evaluate the final, marker-free sections, including any caller-provided
+  // notices. Reuse the existing YAML document instead of parsing serialized text.
+  let routingIssues: ClashRoutingIssue[] | undefined;
+  const safety = options.routingSafety ?? 'off';
+  if (safety !== 'off') {
+    if ((safety !== 'audit' && safety !== 'strict') ||
+        (options.routingPreset !== undefined && options.routingPreset !== 'acl4ssr-online')) {
+      throw new TypeError('Invalid Clash routing policy');
+    }
+    if (allowEmptyNodes && !hasRealNode && proxies.length === 0 && !options.sourceText.trim()) {
+      routingIssues = [];
+    } else {
+      const finalConfig = document.toJS({ maxAliasCount });
+      const routing = checkClashRouting(finalConfig, options, safety === 'strict');
+      routingIssues = routing.issues;
+      if (routing.groups) replaceClashSection(document, 'proxy-groups', routing.groups);
+      if (routing.rules) replaceClashSection(document, 'rules', routing.rules);
+      sectionsTransformed ||= Boolean(routing.groups || routing.rules);
+    }
+  }
+
   const modified = proxiesChanged
     || Boolean(nextProviders)
     || dnsRemoved
@@ -990,5 +1049,5 @@ export function processClashProfile(
     }
   }
 
-  return { body: result, coverage };
+  return { body: result, coverage, ...(routingIssues ? { routingIssues } : {}) };
 }

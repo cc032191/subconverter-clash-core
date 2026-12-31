@@ -28,6 +28,7 @@ function convertSingle(
     requireRoutingSurface?: boolean;
     allowEmptyNodes?: boolean;
     unverifiedBehavior?: 'skip' | 'passthrough' | 'error';
+    restoreInsecure?: boolean;
   }
 ) {
   const prepared = prepareClashConverterSource(sourceText, {
@@ -42,7 +43,8 @@ function convertSingle(
     stripDns: options?.stripDns,
     preserveSourceOrder: options?.preserveSourceOrder,
     requireRoutingSurface: options?.requireRoutingSurface,
-    allowEmptyNodes: options?.allowEmptyNodes
+    allowEmptyNodes: options?.allowEmptyNodes,
+    restoreInsecure: options?.restoreInsecure
   });
 }
 
@@ -119,7 +121,7 @@ describe('Clash conversion core', () => {
     expect(parseYaml(hy2.body).proxies[0]).not.toHaveProperty('udp');
   });
 
-  it('defers skip-cert-verify to converter when unspecified in source link, and restores explicit insecure/allowInsecure/skip-cert-verify', () => {
+  it('preserves the converter default and supports opt-in restoration of insecure links', () => {
     // Unspecified in link -> keep converter value (even true or omitted)
     const unspecifiedTrue = convertSingle(`trojan://${secret}@${server}:${port}#Trojan`, ([marked]) =>
       stringifyYaml({
@@ -137,7 +139,7 @@ describe('Clash conversion core', () => {
     );
     expect(parseYaml(unspecifiedOmitted.body).proxies[0]).not.toHaveProperty('skip-cert-verify');
 
-    // Explicit aliases -> restored faithfully
+    // The compatibility switch restores explicit aliases.
     for (const [param, expected] of [
       ['insecure=1', true],
       ['allowInsecure=true', true],
@@ -155,7 +157,8 @@ describe('Clash conversion core', () => {
               'skip-cert-verify': !expected
             }],
             'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [readMarkedName(marked!)] }]
-          })
+        }),
+        { restoreInsecure: true }
       );
       expect(parseYaml(result.body).proxies[0]['skip-cert-verify']).toBe(expected);
     }
@@ -271,7 +274,7 @@ rules:
       up: '1500 Mbps',
       down: '500 Kbps',
       'ip-version': 'ipv4-prefer',
-      'skip-cert-verify': true
+      'skip-cert-verify': false
     });
     expect(parsed.proxies[1]).toMatchObject({
       name: 'ECH',
@@ -498,8 +501,7 @@ rules:
         port: 60000,
         password: secret,
         ports: '60000-65530',
-        fingerprint: pin,
-        'skip-cert-verify': true
+        fingerprint: pin
       }
     ]);
   });
@@ -732,8 +734,7 @@ rules:
     );
     expect(parseYaml(hy2Out.body).proxies[0]).toMatchObject({
       name: 'Hy2Colon',
-      fingerprint: colonPin,
-      'skip-cert-verify': true
+      fingerprint: colonPin
     });
 
     const vlessLink = `vless://${uuid}@${server}:${port}#VlessBadCred`;
@@ -841,6 +842,7 @@ rules:
       allowEmptyNodes: false,
       requireDirectProxies: true,
       maxDirectProxies: 2,
+      routingSafety: 'audit',
       transformSections: ({ proxies, proxyGroups }) => {
         expect(proxies.map((item) => item.name)).toEqual(['香港 01', '日本 01']);
         const firstGroup = proxyGroups[0] as { name: string; type: string; proxies: string[] };

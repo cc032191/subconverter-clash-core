@@ -1,4 +1,11 @@
 export {
+  auditClashRouting,
+  type ClashRoutingIssue,
+  type ClashRoutingOptions,
+  type ClashRoutingSafety
+} from './clash-routing.js';
+
+export {
   CLASH_RENDERER_VERSION,
   prepareClashConverterSource,
   preserveClashAliases,

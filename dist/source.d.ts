@@ -46,6 +46,11 @@ export declare function parseHysteria2Bandwidth(value: string | null): string | 
  * Returns `undefined` when the link cannot be parsed or verified locally.
  */
 export declare function parseSourceConnection(rawLine: string): ParsedSourceConnection | undefined;
+export declare function prepareSourceCopy(line: string): {
+    link: string;
+    mark: ((label: string) => string) | undefined;
+    connection: ParsedSourceConnection | undefined;
+};
 export declare function extractConvertedProxyConnection(proxy: Record<string, unknown>): ParsedSourceConnection | null;
 export declare function connectionIdentityKey(node: Pick<ParsedSourceConnection, 'type' | 'server' | 'port' | 'credential'>): string;
 export declare function diffConnectionIdentity(expected: Pick<ParsedSourceConnection, 'type' | 'server' | 'port' | 'credential'>, actual: Pick<ParsedSourceConnection, 'type' | 'server' | 'port' | 'credential'>): string[];

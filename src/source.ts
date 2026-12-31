@@ -6,7 +6,16 @@ import {
   readFragmentName,
   safeDecodeURIComponent
 } from './encoding.js';
-import { firstPortInList, isHysteria2Protocol, normalizePortList, readHysteria2Ports } from './hysteria2.js';
+import {
+  firstPortInList,
+  formatHysteria2ClashLink,
+  isHysteria2Protocol,
+  normalizePortList,
+  parseHysteria2PortSettings,
+  readHysteria2Ports,
+  type Hysteria2PortSettings
+} from './hysteria2.js';
+import { markSsr, markVmess } from './markers.js';
 
 export interface ClashEchOptions {
   enable: true;
@@ -167,6 +176,14 @@ function readFirstSetting(
   return undefined;
 }
 
+function readFirstNonEmptyQuery(query: URLSearchParams, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const value = query.get(key);
+    if (value !== null && value.trim()) return value;
+  }
+  return null;
+}
+
 function parseIpVersion(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const normalized = value.trim().toLowerCase();
@@ -208,6 +225,7 @@ export function parseHysteria2Bandwidth(value: string | null): string | undefine
 
   const amount = BigInt((match[1] ?? '0') + fraction.padEnd(steps * 3, '0'));
   if (amount * 1000n ** BigInt(unit) > (1n << 64n) - 1n) return undefined;
+  if (value && /^\d+(?:\s*[KMGT]?[Bb]ps)?$/.test(value)) return value;
   if (!fraction && !match[4]) return amount.toString();
   return `${amount.toString()} ${prefixes[unit]!}${match[4] ?? 'b'}ps`;
 }
@@ -277,6 +295,24 @@ function extractCommonParameters(
  * Returns `undefined` when the link cannot be parsed or verified locally.
  */
 export function parseSourceConnection(rawLine: string): ParsedSourceConnection | undefined {
+  return readConnection(rawLine);
+}
+
+interface SourceCopy {
+  link: string;
+  hy2?: Hysteria2PortSettings;
+  mark?: (label: string) => string;
+}
+
+// Retain parsed bodies only for the duration of a single preparation step.
+export function prepareSourceCopy(line: string) {
+  const hy2 = parseHysteria2PortSettings(line);
+  const copy: SourceCopy = { link: hy2 ? formatHysteria2ClashLink(line, hy2) : line, hy2 };
+  const connection = readConnection(copy.link, copy);
+  return { link: copy.link, mark: copy.mark, connection };
+}
+
+function readConnection(rawLine: string, copy?: SourceCopy): ParsedSourceConnection | undefined {
   const line = rawLine.trim();
   if (!line) return undefined;
 
@@ -297,6 +333,7 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
       const server = normalizeHost(json.add);
       if (!server) return undefined;
       const tls = json.tls === 'tls' || json.tls === true;
+      if (copy) copy.mark = label => markVmess(json, label);
       return {
         type: 'vmess',
         server,
@@ -319,7 +356,7 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
       if (!server) return undefined;
       const params = new URLSearchParams(query);
       const remarks = params.get('remarks');
-      let name = parseNodeDisplayName(line, '');
+      let name = readFragmentName(line);
       if (remarks) {
         try {
           name = decodeBase64Utf8(remarks);
@@ -327,6 +364,7 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
           // Keep fallback display name.
         }
       }
+      if (copy) copy.mark = label => markSsr(connection, params, label);
       return {
         type: 'ssr',
         server,
@@ -360,7 +398,7 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
     const legacySeparator = decodedLegacySs?.lastIndexOf('@') ?? -1;
     if (isLegacySs && legacySeparator < 1) return undefined;
 
-    const uri = new URL(isLegacySs ? `ss://${decodedLegacySs!.slice(legacySeparator + 1)}` : line);
+    const uri = copy?.hy2?.uri ?? new URL(isLegacySs ? `ss://${decodedLegacySs!.slice(legacySeparator + 1)}` : line);
     const protocol = uri.protocol.slice(0, -1).toLowerCase();
     const type = normalizeProtocolType(protocol);
     if (!type || LOCAL_PROXY_TYPES.has(type)) return undefined;
@@ -394,6 +432,9 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
       credential = `${ssAuth.slice(0, separator).toLowerCase()}\0${ssAuth.slice(separator + 1)}`;
     } else if (type === 'hysteria') {
       credential = uri.searchParams.get('auth') || user;
+    } else if (isHysteria2Protocol(type)) {
+      const userinfo = password ? `${user}:${password}` : user;
+      credential = userinfo || (uri.searchParams.get('auth') ?? '');
     } else if (type === 'sudoku') {
       credential = user;
     } else if (type === 'vless' || type === 'vmess') {
@@ -413,7 +454,8 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
       return undefined;
     }
 
-    const common = extractCommonParameters(uri.searchParams, tls);
+    // Reality still requires an explicit port, even when reading TLS flags.
+    const common = extractCommonParameters(uri.searchParams, tls || (type === 'vless' && security === 'reality'));
 
     let hysteria2Ports: string | undefined;
     let hysteria2Pin: string | undefined;
@@ -422,23 +464,23 @@ export function parseSourceConnection(rawLine: string): ParsedSourceConnection |
     let hysteria2Down: string | undefined;
 
     if (isHysteria2Protocol(type)) {
-      hysteria2Ports = readHysteria2Ports(uri);
-      const pins = uri.searchParams.getAll('pinSHA256');
+      hysteria2Ports = copy?.hy2 ? copy.hy2.ports : readHysteria2Ports(uri);
+      const pins = uri.searchParams.getAll(uri.searchParams.get('pinSHA256') ? 'pinSHA256' : 'fingerprint');
       if (pins.length === 1 && /^(?:[a-f0-9]{64}|[a-f0-9]{2}(?::[a-f0-9]{2}){31})$/i.test(pins[0]!)) {
         hysteria2Pin = pins[0];
       }
       const query = uri.searchParams;
       const interval = parseHysteria2HopInterval(
-        query.get('hop-interval') ?? query.get('hopInterval') ?? query.get('hop_interval')
+        readFirstNonEmptyQuery(query, ['hop-interval', 'hop_interval', 'hopInterval'])
       );
       if (interval !== undefined) {
         hysteria2HopInterval = interval;
       }
       hysteria2Up = parseHysteria2Bandwidth(
-        query.get('up') ?? query.get('upmbps') ?? query.get('up_mbps')
+        readFirstNonEmptyQuery(query, ['up', 'upmbps', 'up_mbps'])
       );
       hysteria2Down = parseHysteria2Bandwidth(
-        query.get('down') ?? query.get('downmbps') ?? query.get('down_mbps')
+        readFirstNonEmptyQuery(query, ['down', 'downmbps', 'down_mbps'])
       );
     }
 

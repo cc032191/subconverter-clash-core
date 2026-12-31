@@ -1,3 +1,4 @@
+export { auditClashRouting, type ClashRoutingIssue, type ClashRoutingOptions, type ClashRoutingSafety } from './clash-routing.js';
 export { CLASH_RENDERER_VERSION, prepareClashConverterSource, preserveClashAliases, processClashProfile, type ClashConversionResult, type ClashMarkerEntry, type ClashMarkers, type ClashSectionTransform, type ClashTransformedSections, type PrepareClashSourceOptions, type PreparedClashSource, type ProcessClashProfileOptions, type UnverifiedClashSource } from './clash.js';
 export { clashMissingCount, evaluateClashCoverageUpdate, type ClashCoverage, type ClashCoverageDecision, type ClashMissingSource } from './coverage.js';
 export { decodeBase64Utf8, encodeBase64UrlUtf8, encodeBase64Utf8, NODE_LINE_BREAK, parseNodeDisplayName, safeDecodeURIComponent, sanitizeSingleLineText, sanitizeSurrogates } from './encoding.js';

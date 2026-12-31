@@ -55,13 +55,15 @@ describe('Hysteria2 port handling', () => {
   it.each([
     ['conflicting ports alias and address', 'hy2://pw@edge.invalid:4000-4010?ports=5000', 'hysteria2_ports_conflict'],
     ['conflicting aliases', 'hy2://pw@edge.invalid:443?mport=4000&ports=5000', 'hysteria2_ports_conflict'],
-    ['duplicate ports', 'hy2://pw@edge.invalid:443?ports=1&ports=1', 'hysteria2_ports_invalid'],
-    ['empty ports with mport', 'hy2://pw@edge.invalid:443?mport=1&ports=', 'hysteria2_ports_invalid'],
+    ['conflicting duplicate ports', 'hy2://pw@edge.invalid:443?ports=2000&ports=3000', 'hysteria2_ports_conflict'],
+    ['conflicting duplicate mport', 'hysteria2://secret@edge.example.invalid:60000?mport=60000-60100&mport=60200-60300#Bad', 'hysteria2_ports_conflict'],
     ['invalid ports', 'hy2://pw@edge.invalid:443?ports=65536', 'hysteria2_ports_invalid'],
+    ['zero ports', 'hy2://pw@edge.invalid:443?ports=0', 'hysteria2_ports_invalid'],
+    ['reversed ports', 'hy2://pw@edge.invalid:443?ports=3000-1000', 'hysteria2_ports_invalid'],
+    ['valid plus invalid duplicate ports', 'hy2://pw@edge.invalid:443?ports=2000&ports=bad', 'hysteria2_ports_invalid'],
     ['conflicting ranges', 'hysteria2://secret@edge.example.invalid:60000-61000?mport=62000-63000#Bad', 'hysteria2_ports_conflict'],
     ['out of range port', 'hysteria2://secret@edge.example.invalid:65530-65536#Bad', 'hysteria2_ports_invalid'],
     ['reversed mport', 'hysteria2://secret@edge.example.invalid:60000?mport=65530-60000#Bad', 'hysteria2_ports_invalid'],
-    ['duplicate mport', 'hysteria2://secret@edge.example.invalid:60000?mport=60000-60100&mport=60200-60300#Bad', 'hysteria2_ports_invalid'],
     ['zero port', 'hysteria2://secret@edge.example.invalid:60000?mport=0-60000#Bad', 'hysteria2_ports_invalid']
   ] as const)('rejects %s', (_label, link, expectedCode) => {
     let caught: unknown;
@@ -72,6 +74,24 @@ describe('Hysteria2 port handling', () => {
     }
     expect(caught).toBeInstanceOf(SubconverterCoreError);
     expect((caught as SubconverterCoreError).code).toBe(expectedCode);
+  });
+
+  it('accepts identical duplicate port params and ignores empty mport/ports placeholders', () => {
+    expect(parseHysteria2PortSettings('hy2://pw@edge.invalid:443?ports=2000&ports=2000')).toMatchObject({
+      queryRange: '2000', ports: '2000', needsFixedPort: false
+    });
+    expect(parseHysteria2PortSettings('hy2://pw@edge.invalid:443?ports=02000&ports=2000')?.ports).toBe('2000');
+    expect(parseHysteria2PortSettings('hy2://pw@edge.invalid:443?mport=2000-2010&mport=2000-2010')?.ports).toBe('2000-2010');
+    expect(parseHysteria2PortSettings('hy2://pw@edge.invalid:443?mport=&ports=3000')).toMatchObject({
+      queryRange: '3000', ports: '3000', needsFixedPort: false
+    });
+    expect(parseHysteria2PortSettings('hy2://pw@edge.invalid:443?mport=1&ports=')?.ports).toBe('1');
+    expect(parseHysteria2PortSettings('hy2://pw@edge.invalid:443?ports=')).toMatchObject({
+      queryRange: undefined, ports: undefined, needsFixedPort: false
+    });
+    expect(() => parseHysteria2PortSettings('hy2://pw@edge.invalid:4000-4010?mport=&ports=5000')).toThrow(
+      'Hysteria2 地址范围 4000-4010 与 ports 范围 5000 冲突'
+    );
   });
 
   it('accepts equivalent normalized ports aliases and preserves fixed-port input', () => {

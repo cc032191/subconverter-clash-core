@@ -25,27 +25,32 @@ export function firstPortInList(ports) {
 }
 function parseQueryPorts(uri, strict) {
     let range;
+    let sourceKey;
     for (const key of ['mport', 'ports']) {
-        const values = uri.searchParams.getAll(key);
-        if (!values.length)
-            continue;
-        const normalized = values.length === 1 ? normalizePortList(values[0]) : undefined;
-        if (!normalized) {
-            if (!strict)
-                return undefined;
-            throw new SubconverterCoreError('hysteria2_ports_invalid', `Hysteria2 的 ${key} 只能填写一次，端口须在 1～65535 之间，范围起点不能大于终点`);
+        for (const raw of uri.searchParams.getAll(key)) {
+            if (!raw.trim())
+                continue;
+            const normalized = normalizePortList(raw);
+            if (!normalized) {
+                if (!strict)
+                    return { range: undefined, key: undefined };
+                throw new SubconverterCoreError('hysteria2_ports_invalid', `Hysteria2 的 ${key} 端口无效，端口须在 1～65535 之间，范围起点不能大于终点`);
+            }
+            if (range && range !== normalized) {
+                if (!strict)
+                    return { range: undefined, key: undefined };
+                throw new SubconverterCoreError('hysteria2_ports_conflict', sourceKey === key
+                    ? `Hysteria2 的 ${key} 存在冲突范围 ${range} 与 ${normalized}，请核对跳端口设置`
+                    : `Hysteria2 的 ${sourceKey} 范围 ${range} 与 ${key} 范围 ${normalized} 冲突，请核对两处的跳端口设置`);
+            }
+            range = normalized;
+            sourceKey ??= key;
         }
-        if (range && range !== normalized) {
-            if (!strict)
-                return undefined;
-            throw new SubconverterCoreError('hysteria2_ports_conflict', `Hysteria2 的 mport 范围 ${range} 与 ports 范围 ${normalized} 冲突，请核对两处的跳端口设置`);
-        }
-        range = normalized;
     }
-    return range;
+    return { range, key: sourceKey };
 }
 export function readHysteria2Ports(uri) {
-    return parseQueryPorts(uri, false);
+    return parseQueryPorts(uri, false).range;
 }
 export function parseHysteria2PortSettings(line) {
     if (!/^(?:hysteria2|hy2):\/\//i.test(line))
@@ -65,10 +70,9 @@ export function parseHysteria2PortSettings(line) {
     catch {
         throw new SubconverterCoreError('hysteria2_url_invalid', 'Hysteria2 节点地址无效');
     }
-    const queryRange = parseQueryPorts(uri, true);
+    const { range: queryRange, key: queryKey } = parseQueryPorts(uri, true);
     if (portRange && queryRange && portRange !== queryRange) {
-        const key = uri.searchParams.has('mport') ? 'mport' : 'ports';
-        throw new SubconverterCoreError('hysteria2_ports_conflict', `Hysteria2 地址范围 ${portRange} 与 ${key} 范围 ${queryRange} 冲突，请核对两处的跳端口设置`);
+        throw new SubconverterCoreError('hysteria2_ports_conflict', `Hysteria2 地址范围 ${portRange} 与 ${queryKey ?? 'ports'} 范围 ${queryRange} 冲突，请核对两处的跳端口设置`);
     }
     const ports = portRange ?? queryRange;
     const needsFixedPort = Boolean(portRange || !originalPort);
@@ -83,10 +87,20 @@ export function parseHysteria2PortSettings(line) {
  */
 export function prepareHysteria2ClashLink(line) {
     const settings = parseHysteria2PortSettings(line);
-    if (!settings || !settings.needsFixedPort)
-        return line;
+    return settings ? formatHysteria2ClashLink(line, settings) : line;
+}
+/** Used internally when the caller also needs the parsed URL and verified range. */
+export function formatHysteria2ClashLink(line, settings) {
     const { uri, ports } = settings;
-    if (ports) {
+    // Go's net/url ignores query arguments containing literal semicolons.
+    // Escape only the query credential in the temporary converter copy.
+    const fixAuth = !uri.username && uri.search.includes(';') && uri.searchParams.has('auth');
+    if (!settings.needsFixedPort && !fixAuth)
+        return line;
+    if (fixAuth) {
+        uri.search = uri.search.slice(1).split('&').map(part => part.startsWith('auth=') ? part.replaceAll(';', '%3B') : part).join('&');
+    }
+    if (settings.needsFixedPort && ports) {
         uri.searchParams.set('mport', ports);
     }
     return uri.href;

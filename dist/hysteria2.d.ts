@@ -19,3 +19,5 @@ export declare function parseHysteria2PortSettings(line: string): Hysteria2PortS
  * - Otherwise returns the original link untouched.
  */
 export declare function prepareHysteria2ClashLink(line: string): string;
+/** Used internally when the caller also needs the parsed URL and verified range. */
+export declare function formatHysteria2ClashLink(line: string, settings: Hysteria2PortSettings): string;

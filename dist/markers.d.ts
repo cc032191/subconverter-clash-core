@@ -12,3 +12,5 @@ export declare function formatMarkedNodeName(baseName: string, prefix: string, o
  * Injects a temporary marker into a share link copy without mutating the original source.
  */
 export declare function injectClashMarkerIntoLink(link: string, type: string, labeledName: string): string;
+export declare function markVmess(parsed: Record<string, unknown>, label: string): string;
+export declare function markSsr(connection: string, params: URLSearchParams, label: string): string;

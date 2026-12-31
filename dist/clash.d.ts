@@ -1,11 +1,12 @@
 import { type Document, type Node } from 'yaml';
 import type { ClashCoverage } from './coverage.js';
+import { type ClashRoutingIssue, type ClashRoutingOptions, type ClashRoutingSafety } from './clash-routing.js';
 import { type ParsedSourceConnection } from './source.js';
 /**
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export declare const CLASH_RENDERER_VERSION = 5;
+export declare const CLASH_RENDERER_VERSION = 7;
 export interface UnverifiedClashSource {
     name: string;
     reason: string;
@@ -41,7 +42,11 @@ export interface PrepareClashSourceOptions {
     /** Optional deterministic marker prefix (primarily for tests). */
     markerPrefix?: string;
 }
-export interface ProcessClashProfileOptions {
+export interface ProcessClashProfileOptions extends ClashRoutingOptions {
+    /** Opt in for full client profiles. Disabled by default for existing integrations and proxy lists. */
+    routingSafety?: ClashRoutingSafety;
+    /** Allow an explicit source flag to enable skip-cert-verify even if the converter did not. */
+    restoreInsecure?: boolean;
     /** Original raw source text (before markers) used to compute coverage and missing line names. */
     sourceText: string;
     /** Markers produced by `prepareClashConverterSource`. */
@@ -96,6 +101,8 @@ export type ClashSectionTransform = (sections: {
 export interface ClashConversionResult {
     body: string;
     coverage: ClashCoverage | null;
+    /** Present when audit or strict mode was requested. */
+    routingIssues?: ClashRoutingIssue[];
 }
 /**
  * Materializes any YAML aliases that reference anchors inside `targetNode`
