@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from 'yaml';
 import {
   CLASH_RENDERER_VERSION,
   prepareClashConverterSource,
@@ -7,6 +7,11 @@ import {
 } from './clash.js';
 import { decodeBase64Utf8, encodeBase64UrlUtf8, encodeBase64Utf8 } from './encoding.js';
 import { SubconverterCoreError } from './errors.js';
+
+vi.mock('yaml', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('yaml')>();
+  return { ...actual, parseDocument: vi.fn(actual.parseDocument) };
+});
 
 const uuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const server = 'edge.example.invalid';
@@ -738,5 +743,129 @@ rules:
       expect((caught as SubconverterCoreError).code).toBe('clash_node_identity_mismatch');
       expect((caught as SubconverterCoreError).details?.fields).toEqual(['credentials']);
     }
+  });
+
+  it('enforces requireDirectProxies / maxDirectProxies, runs transformSections in one YAML pass, and only re-parses DNS on root merges', () => {
+    const lineA = `vless://${uuid}@a.example.invalid:${port}#香港 01`;
+    const lineB = `vless://${uuid}@b.example.invalid:${port}#日本 01`;
+    const sourceText = `${lineA}\n${lineB}`;
+    const prepared = prepareClashConverterSource(sourceText, {
+      unverifiedBehavior: 'error',
+      markerPrefix: fixedPrefix
+    });
+    const [markedA, markedB] = prepared.sourceText.split('\n').map((line) => readMarkedName(line));
+
+    const expectCoreCode = (yamlInput: string, expectedCode: string, maxDirectProxies = 2) => {
+      let caught: unknown;
+      try {
+        processClashProfile(yamlInput, {
+          sourceText,
+          clashMarkers: prepared.clashMarkers,
+          stripDns: true,
+          preserveSourceOrder: true,
+          requireRoutingSurface: false,
+          allowEmptyNodes: false,
+          requireDirectProxies: true,
+          maxDirectProxies
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(SubconverterCoreError);
+      expect((caught as SubconverterCoreError).code).toBe(expectedCode);
+    };
+
+    expectCoreCode(stringifyYaml({
+      'proxy-providers': { External: { type: 'http', url: 'https://provider.example.invalid/sub' } }
+    }), 'clash_structure_invalid');
+    expectCoreCode(stringifyYaml({
+      proxies: [],
+      'proxy-providers': { External: { type: 'http', url: 'https://provider.example.invalid/sub' } }
+    }), 'clash_node_count_mismatch');
+    expectCoreCode(stringifyYaml({
+      proxies: [{ name: '直连', type: 'direct' }],
+      'proxy-providers': { External: { type: 'http', url: 'https://provider.example.invalid/sub' } }
+    }), 'clash_no_real_nodes');
+    expectCoreCode(stringifyYaml({
+      proxies: [{ name: '直连', type: 'direct' }],
+      'proxy-providers': {
+        Embedded: {
+          type: 'inline',
+          payload: [{ name: markedA, type: 'vless', server: 'a.example.invalid', port, uuid }]
+        }
+      }
+    }), 'clash_no_real_nodes');
+    expectCoreCode(stringifyYaml({
+      proxies: [
+        { name: markedA, type: 'vless', server: 'a.example.invalid', port, uuid },
+        { name: markedB, type: 'vless', server: 'b.example.invalid', port, uuid }
+      ]
+    }), 'clash_node_count_mismatch', 1);
+
+    // Normal ACL4SSR-style config with top-level dns + transformSections: must parse YAML exactly ONCE.
+    const normalYaml = stringifyYaml({
+      dns: { enable: true, nameserver: ['223.5.5.5'] },
+      proxies: [
+        { name: markedB, type: 'vless', server: 'b.example.invalid', port, uuid },
+        { name: markedA, type: 'vless', server: 'a.example.invalid', port, uuid }
+      ],
+      'proxy-groups': [
+        { name: '🚀 节点选择', type: 'select', proxies: ['DIRECT', markedA, markedB] }
+      ],
+      rules: ['DOMAIN-SUFFIX,example.invalid,DIRECT', 'MATCH,🚀 节点选择']
+    });
+    vi.mocked(parseDocument).mockClear();
+    const transformed = processClashProfile(normalYaml, {
+      sourceText,
+      clashMarkers: prepared.clashMarkers,
+      stripDns: true,
+      preserveSourceOrder: true,
+      requireRoutingSurface: false,
+      allowEmptyNodes: false,
+      requireDirectProxies: true,
+      maxDirectProxies: 2,
+      transformSections: ({ proxies, proxyGroups }) => {
+        expect(proxies.map((item) => item.name)).toEqual(['香港 01', '日本 01']);
+        const firstGroup = proxyGroups[0] as { name: string; type: string; proxies: string[] };
+        expect(firstGroup.proxies).toEqual(['香港 01', '日本 01']);
+        return {
+          proxies: [{ name: '使用说明', type: 'ss', server: 'notice.invalid', port: 1, cipher: 'aes-128-gcm', password: 'notice' }, ...proxies],
+          proxyGroups: [{ ...firstGroup, proxies: ['香港 01', '使用说明', '日本 01'] }]
+        };
+      }
+    });
+    expect(parseDocument).toHaveBeenCalledTimes(1);
+    const parsedNormal = parseYaml(transformed.body);
+    expect(parsedNormal).not.toHaveProperty('dns');
+    expect(parsedNormal.proxies.map((item: { name: string }) => item.name)).toEqual(['使用说明', '香港 01', '日本 01']);
+    expect(parsedNormal['proxy-groups']).toEqual([
+      { name: '🚀 节点选择', type: 'select', proxies: ['香港 01', '使用说明', '日本 01'] }
+    ]);
+    expect(parsedNormal.rules).toEqual(['DOMAIN-SUFFIX,example.invalid,DIRECT', 'MATCH,🚀 节点选择']);
+
+    // Top-level YAML merge with inherited dns still performs round-trip verification (2 parses).
+    const mergedYaml = `defaults: &defaults
+  mode: rule
+  dns:
+    enable: true
+    nameserver: []
+<<: *defaults
+dns:
+  enable: false
+proxies:
+  - { name: ${JSON.stringify(markedA)}, type: vless, server: a.example.invalid, port: ${port}, uuid: ${uuid} }
+  - { name: ${JSON.stringify(markedB)}, type: vless, server: b.example.invalid, port: ${port}, uuid: ${uuid} }
+`;
+    vi.mocked(parseDocument).mockClear();
+    const mergedOut = processClashProfile(mergedYaml, {
+      sourceText,
+      clashMarkers: prepared.clashMarkers,
+      stripDns: true,
+      requireRoutingSurface: false,
+      requireDirectProxies: true,
+      maxDirectProxies: 2
+    });
+    expect(parseDocument).toHaveBeenCalledTimes(2);
+    expect(parseYaml(mergedOut.body, { merge: true })).not.toHaveProperty('dns');
   });
 });

@@ -64,9 +64,35 @@ export interface ProcessClashProfileOptions {
      * Defaults to `false`.
      */
     allowEmptyNodes?: boolean;
+    /**
+     * Require top-level `proxies` to be an array containing at least one verified real proxy
+     * (unless `allowEmptyNodes` is true). External or inline `proxy-providers` alone do not
+     * satisfy this check, and YAML merge entries (`<<:`) inside `proxies` are materialized.
+     * Defaults to `false`.
+     */
+    requireDirectProxies?: boolean;
+    /**
+     * Optional upper bound on top-level `proxies` entries. Throws `clash_node_count_mismatch`
+     * when exceeded.
+     */
+    maxDirectProxies?: number;
+    /**
+     * Optional hook invoked on the finalized top-level `proxies` and `proxy-groups` sections
+     * (after marker removal, parameter restoration, DNS stripping, and selector cleanup) before
+     * serializing the final YAML document once.
+     */
+    transformSections?: ClashSectionTransform;
     /** Maximum YAML aliases to expand. Defaults to `1000`. */
     maxAliasCount?: number;
 }
+export interface ClashTransformedSections {
+    proxies?: Record<string, unknown>[];
+    proxyGroups?: unknown[];
+}
+export type ClashSectionTransform = (sections: {
+    proxies: Record<string, unknown>[];
+    proxyGroups: unknown[];
+}) => ClashTransformedSections | void;
 export interface ClashConversionResult {
     body: string;
     coverage: ClashCoverage | null;

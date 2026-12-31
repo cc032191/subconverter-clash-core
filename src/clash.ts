@@ -1,4 +1,4 @@
-import { isAlias, isMap, isScalar, isSeq, parseDocument, visit, type Alias, type Document, type Node } from 'yaml';
+import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit, type Alias, type Document, type Node } from 'yaml';
 import type { ClashCoverage, ClashMissingSource } from './coverage.js';
 import {
   isRecord,
@@ -110,9 +110,37 @@ export interface ProcessClashProfileOptions {
    * Defaults to `false`.
    */
   allowEmptyNodes?: boolean;
+  /**
+   * Require top-level `proxies` to be an array containing at least one verified real proxy
+   * (unless `allowEmptyNodes` is true). External or inline `proxy-providers` alone do not
+   * satisfy this check, and YAML merge entries (`<<:`) inside `proxies` are materialized.
+   * Defaults to `false`.
+   */
+  requireDirectProxies?: boolean;
+  /**
+   * Optional upper bound on top-level `proxies` entries. Throws `clash_node_count_mismatch`
+   * when exceeded.
+   */
+  maxDirectProxies?: number;
+  /**
+   * Optional hook invoked on the finalized top-level `proxies` and `proxy-groups` sections
+   * (after marker removal, parameter restoration, DNS stripping, and selector cleanup) before
+   * serializing the final YAML document once.
+   */
+  transformSections?: ClashSectionTransform;
   /** Maximum YAML aliases to expand. Defaults to `1000`. */
   maxAliasCount?: number;
 }
+
+export interface ClashTransformedSections {
+  proxies?: Record<string, unknown>[];
+  proxyGroups?: unknown[];
+}
+
+export type ClashSectionTransform = (sections: {
+  proxies: Record<string, unknown>[];
+  proxyGroups: unknown[];
+}) => ClashTransformedSections | void;
 
 export interface ClashConversionResult {
   body: string;
@@ -306,7 +334,13 @@ function readClashDocument(text: string, maxAliasCount: number) {
 
 function validateClashConfig(
   config: Record<string, unknown>,
-  options: { allowEmptyNodes: boolean; requireRoutingSurface: boolean; markers?: ClashMarkers }
+  options: {
+    allowEmptyNodes: boolean;
+    requireRoutingSurface: boolean;
+    requireDirectProxies: boolean;
+    maxDirectProxies?: number;
+    markers?: ClashMarkers;
+  }
 ): void {
   const proxies = config.proxies;
   const proxyGroups = config['proxy-groups'];
@@ -314,8 +348,23 @@ function validateClashConfig(
   const proxyProviders = config['proxy-providers'];
   const ruleProviders = config['rule-providers'];
 
-  if (proxies !== undefined && proxies !== null && !Array.isArray(proxies)) {
-    throw new SubconverterCoreError('clash_structure_invalid', '订阅转换失败');
+  if (options.requireDirectProxies) {
+    if (!Array.isArray(proxies) || !proxies.every((item) => isRecord(item) && typeof item.name === 'string')) {
+      throw new SubconverterCoreError('clash_structure_invalid', '订阅转换失败');
+    }
+    if (options.maxDirectProxies !== undefined && proxies.length > options.maxDirectProxies) {
+      throw new SubconverterCoreError('clash_node_count_mismatch', '订阅转换失败');
+    }
+    if (!options.allowEmptyNodes && proxies.length === 0) {
+      throw new SubconverterCoreError('clash_node_count_mismatch', '订阅转换失败');
+    }
+  } else {
+    if (proxies !== undefined && proxies !== null && !Array.isArray(proxies)) {
+      throw new SubconverterCoreError('clash_structure_invalid', '订阅转换失败');
+    }
+    if (options.maxDirectProxies !== undefined && Array.isArray(proxies) && proxies.length > options.maxDirectProxies) {
+      throw new SubconverterCoreError('clash_node_count_mismatch', '订阅转换失败');
+    }
   }
   if (proxyGroups !== undefined && proxyGroups !== null && !Array.isArray(proxyGroups)) {
     throw new SubconverterCoreError('clash_structure_invalid', '订阅转换失败');
@@ -530,6 +579,43 @@ function isYamlMergeKey(node: unknown): boolean {
   return node.value === '<<' || (typeof node.value === 'symbol' && node.value.description === '<<');
 }
 
+function hasTopLevelDnsOrMerge(document: Document): boolean {
+  return isMap(document.contents) && document.contents.items.some((pair) =>
+    isYamlMergeKey(pair.key) || (isScalar(pair.key) && pair.key.value === 'dns')
+  );
+}
+
+function hasMergeInProxies(document: Document): boolean {
+  const proxiesNode = document.get('proxies', true);
+  if (!isSeq(proxiesNode)) return false;
+  return proxiesNode.items.some(
+    (item) => isMap(item) && item.items.some((pair) => isYamlMergeKey(pair.key))
+  );
+}
+
+function readSectionValue(
+  document: Document,
+  key: string,
+  fallback: unknown,
+  maxAliasCount: number,
+  hadRootMerge: boolean
+): unknown {
+  const node = document.get(key, true);
+  if (isNode(node)) {
+    return node.toJS(document, { maxAliasCount });
+  }
+  if (node !== undefined) {
+    return node;
+  }
+  if (hadRootMerge) {
+    const merged: unknown = document.toJS({ maxAliasCount });
+    if (isRecord(merged) && Object.hasOwn(merged, key)) {
+      return merged[key];
+    }
+  }
+  return fallback;
+}
+
 /**
  * Strips top-level `dns`, including `dns` inherited through top-level YAML merge keys (`<<:`).
  */
@@ -738,15 +824,23 @@ export function processClashProfile(
   const preserveSourceOrder = options.preserveSourceOrder ?? false;
   const requireRoutingSurface = options.requireRoutingSurface ?? true;
   const allowEmptyNodes = options.allowEmptyNodes ?? false;
+  const requireDirectProxies = options.requireDirectProxies ?? false;
+  const maxDirectProxies = options.maxDirectProxies;
   const maxAliasCount = options.maxAliasCount ?? 1000;
 
   const markers = options.clashMarkers;
   const { document, config } = readClashDocument(converted, maxAliasCount);
-  validateClashConfig(config, { allowEmptyNodes, requireRoutingSurface, markers });
+  validateClashConfig(config, {
+    allowEmptyNodes,
+    requireRoutingSurface,
+    requireDirectProxies,
+    maxDirectProxies,
+    markers
+  });
 
   const matcher = markers ? createMarkerMatcher(config, markers) : undefined;
 
-  let hasRealNode = false;
+  let hasDirectRealNode = false;
   const proxies: unknown[] = Array.isArray(config.proxies) ? config.proxies : [];
   const indexedProxies: Array<{ order: number; marker?: string; proxy: unknown }> = [];
 
@@ -763,7 +857,7 @@ export function processClashProfile(
       indexedProxies.push({ order: Number.MAX_SAFE_INTEGER - proxies.length + position, proxy });
       continue;
     }
-    hasRealNode = true;
+    hasDirectRealNode = true;
     if (!matcher) {
       indexedProxies.push({ order: position, proxy });
       continue;
@@ -785,7 +879,9 @@ export function processClashProfile(
   const nextProxies: unknown[] = orderedProxies.map((item) => item.proxy);
 
   const providers = config['proxy-providers'];
-  hasRealNode ||= hasClashProvider(providers);
+  const hasRealNode = requireDirectProxies
+    ? hasDirectRealNode
+    : (hasDirectRealNode || hasClashProvider(providers));
   let nextProviders: Record<string, unknown> | undefined;
 
   if (isRecord(providers)) {
@@ -827,7 +923,10 @@ export function processClashProfile(
       .filter((marker): marker is string => marker !== undefined)
   );
 
-  const proxiesChanged = reordered || nextProxies.some((proxy, index) => proxy !== proxies[index]);
+  const hadRootMerge = isMap(document.contents) && document.contents.items.some((pair) => isYamlMergeKey(pair.key));
+  const proxiesChanged = reordered
+    || (requireDirectProxies && (hadRootMerge || hasMergeInProxies(document)))
+    || nextProxies.some((proxy, index) => proxy !== proxies[index]);
   if (proxiesChanged) {
     replaceClashSection(document, 'proxies', nextProxies);
   }
@@ -835,12 +934,38 @@ export function processClashProfile(
     replaceClashSection(document, 'proxy-providers', nextProviders);
   }
 
-  const hadRootMerge = isMap(document.contents) && document.contents.items.some((pair) => isYamlMergeKey(pair.key));
   const dnsRemoved = stripDns ? stripTopLevelDns(document, maxAliasCount) : false;
   const selectorsChanged = removeDirectFromNodeSelectors(document, config['proxy-groups']);
   const markersRemoved = matcher?.removeMarkers(document) ?? false;
 
-  const modified = proxiesChanged || Boolean(nextProviders) || dnsRemoved || selectorsChanged || markersRemoved;
+  let sectionsTransformed = false;
+  if (options.transformSections) {
+    const rawFinalProxies = readSectionValue(document, 'proxies', [], maxAliasCount, hadRootMerge);
+    const rawFinalGroups = readSectionValue(document, 'proxy-groups', [], maxAliasCount, hadRootMerge);
+    const finalProxies = Array.isArray(rawFinalProxies) ? rawFinalProxies.filter(isRecord) : [];
+    const finalGroups = Array.isArray(rawFinalGroups) ? rawFinalGroups : [];
+    const updatedSections = options.transformSections({
+      proxies: finalProxies,
+      proxyGroups: finalGroups
+    });
+    if (updatedSections) {
+      if (updatedSections.proxies !== undefined) {
+        replaceClashSection(document, 'proxies', updatedSections.proxies);
+        sectionsTransformed = true;
+      }
+      if (updatedSections.proxyGroups !== undefined) {
+        replaceClashSection(document, 'proxy-groups', updatedSections.proxyGroups);
+        sectionsTransformed = true;
+      }
+    }
+  }
+
+  const modified = proxiesChanged
+    || Boolean(nextProviders)
+    || dnsRemoved
+    || selectorsChanged
+    || markersRemoved
+    || sectionsTransformed;
   const result = modified ? document.toString() : converted;
 
   if (markers && createClashMarkerPresencePattern(markers.prefix).test(result)) {
@@ -848,8 +973,12 @@ export function processClashProfile(
   }
 
   if (stripDns && (dnsRemoved || hadRootMerge || Object.hasOwn(config, 'dns'))) {
-    const { config: verifiedConfig } = readClashDocument(result, maxAliasCount);
-    if (Object.hasOwn(verifiedConfig, 'dns')) {
+    if (hadRootMerge || !isMap(document.contents)) {
+      const { config: verifiedConfig } = readClashDocument(result, maxAliasCount);
+      if (Object.hasOwn(verifiedConfig, 'dns')) {
+        throw new SubconverterCoreError('clash_dns_strip_failed', '订阅转换失败');
+      }
+    } else if (hasTopLevelDnsOrMerge(document)) {
       throw new SubconverterCoreError('clash_dns_strip_failed', '订阅转换失败');
     }
   }

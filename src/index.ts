@@ -6,6 +6,8 @@ export {
   type ClashConversionResult,
   type ClashMarkerEntry,
   type ClashMarkers,
+  type ClashSectionTransform,
+  type ClashTransformedSections,
   type PrepareClashSourceOptions,
   type PreparedClashSource,
   type ProcessClashProfileOptions,

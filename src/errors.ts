@@ -6,6 +6,7 @@ export type SubconverterCoreErrorCode =
   | 'clash_source_node_invalid'
   | 'clash_yaml_invalid'
   | 'clash_structure_invalid'
+  | 'clash_node_count_mismatch'
   | 'clash_server_blank'
   | 'clash_no_real_nodes'
   | 'clash_node_marker_missing'
