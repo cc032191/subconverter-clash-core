@@ -1,4 +1,4 @@
-import { decodeBase64Utf8, isRecord, parseNodeDisplayName, safeDecodeURIComponent } from './encoding.js';
+import { decodeBase64Utf8, decodeSudokuShortLink, isRecord, parseNodeDisplayName, readFragmentName, safeDecodeURIComponent } from './encoding.js';
 import { firstPortInList, isHysteria2Protocol, normalizePortList, readHysteria2Ports } from './hysteria2.js';
 export const LOCAL_PROXY_TYPES = new Set([
     'direct',
@@ -17,7 +17,7 @@ export const LOCAL_PROXY_TYPES = new Set([
 ]);
 /**
  * Protocols that subconverter-ng 0.16.0 defaulted to `udp: true`,
- * whereas subconverter-ng 0.18.0/0.19.0 omit `udp` when not explicitly declared in the share link.
+ * whereas subconverter-ng 0.18.0 and later omit `udp` when not explicitly declared in the share link.
  */
 export const UDP_DEFAULT_PROTOCOLS = new Set([
     'ss',
@@ -32,6 +32,7 @@ const TLS_PROTOCOLS = new Set([
     'anytls',
     'hysteria',
     'hysteria2',
+    'shadowquic',
     'tuic',
     'https'
 ]);
@@ -44,6 +45,7 @@ const VALID_IP_VERSIONS = new Set([
 ]);
 const PROTOCOL_ALIASES = {
     hy2: 'hysteria2',
+    sq: 'shadowquic',
     shadowsocks: 'ss',
     https: 'http',
     socks: 'socks5'
@@ -291,6 +293,23 @@ export function parseSourceConnection(rawLine) {
             };
         }
         const core = line.split('#', 1)[0] ?? '';
+        if (/^sudoku:\/\//i.test(core) && !core.includes('@')) {
+            const payload = decodeSudokuShortLink(line);
+            if (!payload?.key || (typeof payload.port !== 'string' && typeof payload.port !== 'number')) {
+                return undefined;
+            }
+            const server = normalizeHost(payload.server);
+            const port = String(payload.port).trim();
+            if (!server || !isValidPort(port))
+                return undefined;
+            return {
+                type: 'sudoku',
+                server,
+                port: String(Number(port)),
+                credential: payload.key,
+                name: readFragmentName(line) || payload.name
+            };
+        }
         const isLegacySs = /^ss:\/\//i.test(line) && !core.includes('@');
         const decodedLegacySs = isLegacySs ? decodeBase64Utf8(core.slice('ss://'.length)) : undefined;
         const legacySeparator = decodedLegacySs?.lastIndexOf('@') ?? -1;
@@ -306,32 +325,49 @@ export function parseSourceConnection(rawLine) {
             return undefined;
         const security = (uri.searchParams.get('security') ?? uri.searchParams.get('tls') ?? '').toLowerCase();
         const tls = TLS_PROTOCOLS.has(type) || protocol === 'https' || ['tls', '1', 'true'].includes(security);
+        // These two parsers require a port even for TLS links.
+        if ((type === 'shadowquic' || type === 'sudoku') && !uri.port)
+            return undefined;
         const port = uri.port || (tls ? '443' : protocol === 'http' ? '80' : '');
         if (!isValidPort(port))
             return undefined;
         const user = safeDecodeURIComponent(uri.username);
         const password = safeDecodeURIComponent(uri.password);
-        let ssAuth;
+        if (type === 'shadowquic' && (!user || !password || user.includes('\0') || password.includes('\0'))) {
+            return undefined;
+        }
+        if (type === 'sudoku' && !user)
+            return undefined;
+        let credential;
         if (type === 'ss') {
-            ssAuth = isLegacySs
+            const ssAuth = isLegacySs
                 ? decodedLegacySs.slice(0, legacySeparator)
                 : uri.password
                     ? `${user}:${password}`
                     : decodeBase64Utf8(user);
-            if (ssAuth.indexOf(':') < 1)
+            const separator = ssAuth.indexOf(':');
+            if (separator < 1)
                 return undefined;
+            credential = `${ssAuth.slice(0, separator).toLowerCase()}\0${ssAuth.slice(separator + 1)}`;
         }
-        const credential = ssAuth !== undefined
-            ? `${ssAuth.slice(0, ssAuth.indexOf(':')).toLowerCase()}\0${ssAuth.slice(ssAuth.indexOf(':') + 1)}`
-            : type === 'hysteria'
-                ? (uri.searchParams.get('auth') || user)
-                : type === 'vless' || type === 'vmess'
-                    ? user.toLowerCase()
-                    : type === 'tuic'
-                        ? `${user.toLowerCase()}\0${password}`
-                        : type === 'http' || type === 'socks5'
-                            ? `${user}\0${password}`
-                            : password ? `${user}:${password}` : user;
+        else if (type === 'hysteria') {
+            credential = uri.searchParams.get('auth') || user;
+        }
+        else if (type === 'sudoku') {
+            credential = user;
+        }
+        else if (type === 'vless' || type === 'vmess') {
+            credential = user.toLowerCase();
+        }
+        else if (type === 'tuic') {
+            credential = `${user.toLowerCase()}\0${password}`;
+        }
+        else if (type === 'http' || type === 'socks5' || type === 'shadowquic') {
+            credential = `${user}\0${password}`;
+        }
+        else {
+            credential = password ? `${user}:${password}` : user;
+        }
         if ((type === 'vless' || type === 'trojan' || type === 'anytls' || type === 'hysteria2' || type === 'hysteria')
             && !credential) {
             return undefined;
@@ -410,7 +446,10 @@ function extractConvertedProxyCredential(type, proxy) {
     if (type === 'tuic') {
         return `${String(proxy.uuid ?? '').toLowerCase()}\0${String(proxy.password ?? '')}`;
     }
-    if (type === 'http' || type === 'socks5') {
+    if (type === 'sudoku') {
+        return String(proxy.key ?? '');
+    }
+    if (type === 'http' || type === 'socks5' || type === 'shadowquic') {
         return `${String(proxy.username ?? '')}\0${String(proxy.password ?? '')}`;
     }
     if (type === 'hysteria') {

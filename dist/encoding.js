@@ -41,6 +41,31 @@ export function sanitizeSingleLineText(value, maxCodePoints) {
 export function sanitizeSurrogates(value) {
     return value.replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
 }
+/** Decode the original, case-sensitive payload before URL parsing can alter it. */
+export function decodeSudokuShortLink(line) {
+    const payload = line.slice('sudoku://'.length).split('#', 1)[0] ?? '';
+    if (!payload || payload.includes('@'))
+        return undefined;
+    try {
+        const json = JSON.parse(decodeBase64Utf8(payload));
+        if (!isRecord(json))
+            return undefined;
+        const firstString = (...values) => values.find((value) => typeof value === 'string' && Boolean(value.trim())) ?? '';
+        return {
+            server: firstString(json.h, json.host, json.server),
+            port: json.p || json.port,
+            key: firstString(json.k, json.key),
+            name: firstString(json.name, json.ps).trim()
+        };
+    }
+    catch {
+        return undefined;
+    }
+}
+export function readFragmentName(line) {
+    const hash = line.indexOf('#');
+    return hash < 0 ? '' : safeDecodeURIComponent(line.slice(hash + 1)).trim();
+}
 export function parseNodeDisplayName(content, fallbackName = '') {
     const firstLine = content.split(NODE_LINE_BREAK, 1)[0] ?? '';
     if (/^vmess:\/\//i.test(firstLine)) {
@@ -79,12 +104,11 @@ export function parseNodeDisplayName(content, fallbackName = '') {
             }
         }
     }
-    const hash = firstLine.indexOf('#');
-    if (hash >= 0 && hash < firstLine.length - 1) {
-        const fragment = firstLine.slice(hash + 1);
-        const decoded = safeDecodeURIComponent(fragment).trim();
-        if (decoded)
-            return decoded;
+    const fragment = readFragmentName(firstLine);
+    if (fragment)
+        return fragment;
+    if (/^sudoku:\/\//i.test(firstLine)) {
+        return decodeSudokuShortLink(firstLine)?.name || fallbackName;
     }
     return fallbackName;
 }

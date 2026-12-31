@@ -53,6 +53,11 @@ describe('Hysteria2 port handling', () => {
   });
 
   it.each([
+    ['conflicting ports alias and address', 'hy2://pw@edge.invalid:4000-4010?ports=5000', 'hysteria2_ports_conflict'],
+    ['conflicting aliases', 'hy2://pw@edge.invalid:443?mport=4000&ports=5000', 'hysteria2_ports_conflict'],
+    ['duplicate ports', 'hy2://pw@edge.invalid:443?ports=1&ports=1', 'hysteria2_ports_invalid'],
+    ['empty ports with mport', 'hy2://pw@edge.invalid:443?mport=1&ports=', 'hysteria2_ports_invalid'],
+    ['invalid ports', 'hy2://pw@edge.invalid:443?ports=65536', 'hysteria2_ports_invalid'],
     ['conflicting ranges', 'hysteria2://secret@edge.example.invalid:60000-61000?mport=62000-63000#Bad', 'hysteria2_ports_conflict'],
     ['out of range port', 'hysteria2://secret@edge.example.invalid:65530-65536#Bad', 'hysteria2_ports_invalid'],
     ['reversed mport', 'hysteria2://secret@edge.example.invalid:60000?mport=65530-60000#Bad', 'hysteria2_ports_invalid'],
@@ -67,5 +72,14 @@ describe('Hysteria2 port handling', () => {
     }
     expect(caught).toBeInstanceOf(SubconverterCoreError);
     expect((caught as SubconverterCoreError).code).toBe(expectedCode);
+  });
+
+  it('accepts equivalent normalized ports aliases and preserves fixed-port input', () => {
+    const link = 'hy2://pw@edge.invalid:443?ports=04000/5000-5100';
+    expect(parseHysteria2PortSettings(link)).toMatchObject({
+      queryRange: '4000,5000-5100', ports: '4000,5000-5100', needsFixedPort: false
+    });
+    expect(prepareHysteria2ClashLink(link)).toBe(link);
+    expect(parseHysteria2PortSettings(link + '&mport=4000,5000-5100')?.ports).toBe('4000,5000-5100');
   });
 });

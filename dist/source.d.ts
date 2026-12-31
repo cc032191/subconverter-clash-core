@@ -24,7 +24,7 @@ export interface ParsedSourceConnection {
 export declare const LOCAL_PROXY_TYPES: Set<string>;
 /**
  * Protocols that subconverter-ng 0.16.0 defaulted to `udp: true`,
- * whereas subconverter-ng 0.18.0/0.19.0 omit `udp` when not explicitly declared in the share link.
+ * whereas subconverter-ng 0.18.0 and later omit `udp` when not explicitly declared in the share link.
  */
 export declare const UDP_DEFAULT_PROTOCOLS: Set<string>;
 export declare function normalizeProtocolType(type: string): string;

@@ -33,7 +33,7 @@ import {
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export const CLASH_RENDERER_VERSION = 4;
+export const CLASH_RENDERER_VERSION = 5;
 
 const CLASH_BUILTINS = new Set([
   'DIRECT',
@@ -501,7 +501,7 @@ function restoreProxyFields(
   const changes: Record<string, unknown> = {};
 
   // 1. UDP: honor explicit source link preference; otherwise fill subconverter-ng 0.16 default
-  // when 0.18/0.19 omits `udp` for the 6 common protocols.
+  // when subconverter-ng >= 0.18 omits `udp` for the 6 common protocols.
   if (original.udp !== undefined) {
     if (proxy.udp !== original.udp) {
       changes.udp = original.udp;
