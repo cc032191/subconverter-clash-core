@@ -19,4 +19,3 @@ export declare function parseHysteria2PortSettings(line: string): Hysteria2PortS
  * - Otherwise returns the original link untouched.
  */
 export declare function prepareHysteria2ClashLink(line: string): string;
-//# sourceMappingURL=hysteria2.d.ts.map

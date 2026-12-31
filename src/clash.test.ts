@@ -340,10 +340,10 @@ rules:
     );
 
     const parsed = parseYaml(result.body);
-    // Ordered back to A then B
+    // Ordered back to A then B, with deduplicated names assigned in final source order
     expect(parsed.proxies.map((p: { server: string }) => p.server)).toEqual(['a.example.invalid', 'b.example.invalid']);
-    expect(parsed.proxies.map((p: { name: string }) => p.name)).toEqual([`${label}（2）`, label]);
-    expect(parsed.rules).toEqual([`DOMAIN,a.invalid,${label}（2）`, `DOMAIN,b.invalid,${label}`]);
+    expect(parsed.proxies.map((p: { name: string }) => p.name)).toEqual([label, `${label}（2）`]);
+    expect(parsed.rules).toEqual([`DOMAIN,a.invalid,${label}`, `DOMAIN,b.invalid,${label}（2）`]);
   });
 
   it('handles unescaped % in credentials, Base64URL ss/ssr, IPv6 normalization, and hysteria auth fallback', () => {
@@ -591,5 +591,110 @@ proxy-groups:
       )
     ) as SubconverterCoreError;
     expect(directOnly.code).toBe('clash_no_real_nodes');
+
+    // Exact identical duplicate marked proxy name still reports clash_node_marker_duplicate (not clash_structure_invalid)
+    const exactDup = catchCode(() =>
+      convertSingle(link, ([marked]) => {
+        const name = readMarkedName(marked!);
+        return stringifyYaml({
+          proxies: [
+            { name, type: 'vless', server, port, uuid },
+            { name, type: 'vless', server, port, uuid }
+          ],
+          'proxy-groups': [{ name: 'Proxy', type: 'select', proxies: [name] }]
+        });
+      })
+    ) as SubconverterCoreError;
+    expect(exactDup.code).toBe('clash_node_marker_duplicate');
+    expect(exactDup.details).toMatchObject({ nodeIndex: 1, protocol: 'vless' });
+  });
+
+  it('strips top-level dns even when inherited through YAML merge keys (single, sequence, and nested)', () => {
+    const link = `vless://${uuid}@${server}:${port}?security=tls#HK`;
+
+    // Case 1: top-level `<<: *defaults` + explicit `dns: { enable: false }`
+    const singleMerge = convertSingle(link, ([marked]) => {
+      const name = readMarkedName(marked!);
+      return `defaults: &defaults
+  mode: rule
+  dns:
+    enable: true
+    nameserver: []
+<<: *defaults
+dns:
+  enable: false
+proxies:
+  - {name: ${JSON.stringify(name)}, type: vless, server: ${server}, port: ${port}, uuid: ${uuid}}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [${JSON.stringify(name)}]}
+rules:
+  - MATCH,Proxy
+`;
+    });
+    const parsedSingle = parseYaml(singleMerge.body, { merge: true });
+    expect(parsedSingle).not.toHaveProperty('dns');
+    expect(parsedSingle.mode).toBe('rule');
+    expect(parsedSingle.proxies[0]).toMatchObject({ name: 'HK', udp: true });
+
+    // Case 2: sequence merge `<<: [*base, *override]` + nested merge inside `*inner`
+    const nestedMerge = convertSingle(link, ([marked]) => {
+      const name = readMarkedName(marked!);
+      return `inner: &inner
+  dns:
+    enable: true
+    nameserver: []
+  allow-lan: false
+base: &base
+  <<: *inner
+  mode: rule
+override: &override
+  log-level: info
+<<: [*base, *override]
+proxies:
+  - {name: ${JSON.stringify(name)}, type: vless, server: ${server}, port: ${port}, uuid: ${uuid}}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [${JSON.stringify(name)}]}
+rules:
+  - MATCH,Proxy
+`;
+    });
+    const parsedNested = parseYaml(nestedMerge.body, { merge: true });
+    expect(parsedNested).not.toHaveProperty('dns');
+    expect(parsedNested.mode).toBe('rule');
+    expect(parsedNested['allow-lan']).toBe(false);
+    expect(parsedNested['log-level']).toBe('info');
+    expect(parsedNested.proxies[0]).toMatchObject({ name: 'HK', udp: true });
+  });
+
+  it('assigns duplicate display names in source order when preserveSourceOrder is true', () => {
+    const sourceText = [
+      `vless://${uuid}@a.example.invalid:${port}#同名`,
+      `vless://${uuid}@b.example.invalid:${port}#同名`
+    ].join('\n');
+    const result = convertSingle(
+      sourceText,
+      ([firstLine, secondLine]) => {
+        const firstMarker = readMarkedName(firstLine!).split(' ').at(-1)!;
+        const secondMarker = readMarkedName(secondLine!).split(' ').at(-1)!;
+        const first = `全新名称 ${firstMarker}`;
+        const second = `全新名称 ${secondMarker}`;
+        return stringifyYaml({
+          proxies: [
+            { name: second, type: 'vless', server: 'b.example.invalid', port, uuid, 'dialer-proxy': first },
+            { name: first, type: 'vless', server: 'a.example.invalid', port, uuid }
+          ],
+          'proxy-groups': [{ name: '节点选择', type: 'select', proxies: [second, first] }],
+          rules: [`MATCH,${second}`]
+        });
+      },
+      { preserveSourceOrder: true }
+    );
+    const parsed = parseYaml(result.body);
+    expect(parsed.proxies).toMatchObject([
+      { name: '全新名称', server: 'a.example.invalid' },
+      { name: '全新名称（2）', server: 'b.example.invalid', 'dialer-proxy': '全新名称' }
+    ]);
+    expect(parsed['proxy-groups'][0].proxies).toEqual(['全新名称（2）', '全新名称']);
+    expect(parsed.rules).toEqual(['MATCH,全新名称（2）']);
   });
 });

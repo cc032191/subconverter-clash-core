@@ -1,4 +1,4 @@
-import { isAlias, isMap, isSeq, parseDocument, visit, type Alias, type Document, type Node } from 'yaml';
+import { isAlias, isMap, isScalar, isSeq, parseDocument, visit, type Alias, type Document, type Node } from 'yaml';
 import type { ClashCoverage, ClashMissingSource } from './coverage.js';
 import {
   isRecord,
@@ -33,7 +33,7 @@ import {
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export const CLASH_RENDERER_VERSION = 1;
+export const CLASH_RENDERER_VERSION = 2;
 
 const CLASH_BUILTINS = new Set([
   'DIRECT',
@@ -306,7 +306,7 @@ function readClashDocument(text: string, maxAliasCount: number) {
 
 function validateClashConfig(
   config: Record<string, unknown>,
-  options: { allowEmptyNodes: boolean; requireRoutingSurface: boolean }
+  options: { allowEmptyNodes: boolean; requireRoutingSurface: boolean; markers?: ClashMarkers }
 ): void {
   const proxies = config.proxies;
   const proxyGroups = config['proxy-groups'];
@@ -346,8 +346,36 @@ function validateClashConfig(
   const groups: unknown[] = Array.isArray(proxyGroups) ? proxyGroups : [];
   const nodes: unknown[] = Array.isArray(proxies) ? proxies : [];
   const names = new Set<string>();
+  const markerPattern = options.markers ? createClashMarkerPattern(options.markers.prefix) : undefined;
+  const seenNodeMarkers = new Set<string>();
 
-  for (const entry of [...nodes, ...groups]) {
+  for (const entry of nodes) {
+    if (!isRecord(entry) || !isNonEmptyString(entry.name) || !isNonEmptyString(entry.type)) {
+      throw new SubconverterCoreError('clash_structure_invalid', '订阅转换失败');
+    }
+    if (markerPattern) {
+      const found = [...entry.name.matchAll(markerPattern)];
+      if (found.length === 1) {
+        const marker = found[0]![0];
+        if (seenNodeMarkers.has(marker)) {
+          const matchedEntry = options.markers?.entries.get(marker);
+          throw new SubconverterCoreError('clash_node_marker_duplicate', '订阅转换失败', matchedEntry ? {
+            sourceIndex: matchedEntry.lineIndex,
+            nodeIndex: matchedEntry.sourcePosition,
+            protocol: matchedEntry.connection.type
+          } : undefined);
+        }
+        seenNodeMarkers.add(marker);
+      }
+    }
+    if (names.has(entry.name)) {
+      throw new SubconverterCoreError('clash_structure_invalid', '订阅转换失败');
+    }
+    validateExplicitNodeServer(entry);
+    names.add(entry.name);
+  }
+
+  for (const entry of groups) {
     if (!isRecord(entry) || !isNonEmptyString(entry.name) || !isNonEmptyString(entry.type) || names.has(entry.name)) {
       throw new SubconverterCoreError('clash_structure_invalid', '订阅转换失败');
     }
@@ -497,6 +525,44 @@ function deleteClashSection(document: Document, key: string): boolean {
   return document.delete(key);
 }
 
+function isYamlMergeKey(node: unknown): boolean {
+  if (!isScalar(node)) return false;
+  return node.value === '<<' || (typeof node.value === 'symbol' && node.value.description === '<<');
+}
+
+/**
+ * Strips top-level `dns`, including `dns` inherited through top-level YAML merge keys (`<<:`).
+ */
+function stripTopLevelDns(document: Document, maxAliasCount: number): boolean {
+  let changed = deleteClashSection(document, 'dns');
+
+  if (isMap(document.contents) && document.contents.items.some((pair) => isYamlMergeKey(pair.key))) {
+    let mergedRoot: unknown;
+    try {
+      mergedRoot = document.toJS({ maxAliasCount });
+    } catch {
+      throw new SubconverterCoreError('clash_dns_strip_failed', '订阅转换失败');
+    }
+    if (isRecord(mergedRoot) && Object.hasOwn(mergedRoot, 'dns')) {
+      for (const pair of document.contents.items) {
+        if (isYamlMergeKey(pair.key) && pair.value && (isSeq(pair.value) || isMap(pair.value))) {
+          preserveClashAliases(document, pair.value);
+        }
+      }
+      document.contents.items = document.contents.items.filter((pair) => !isYamlMergeKey(pair.key));
+      for (const [key, value] of Object.entries(mergedRoot)) {
+        if (key === 'dns' || key === '<<') continue;
+        if (!document.contents.has(key)) {
+          document.set(key, document.createNode(value, { aliasDuplicateObjects: false }));
+        }
+      }
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 function removeDirectFromNodeSelectors(document: Document, groups: unknown): boolean {
   if (!Array.isArray(groups)) return false;
   const updated = groups.map((group: unknown) => {
@@ -544,6 +610,7 @@ function createMarkerMatcher(config: Record<string, unknown>, markers: ClashMark
     }
   }
 
+  const matched = new Map<string, { convertedName: string; entry: ClashMarkerEntry }>();
   const renames = new Map<string, { originals: string[]; to: string; entry: ClashMarkerEntry }>();
 
   return {
@@ -560,7 +627,7 @@ function createMarkerMatcher(config: Record<string, unknown>, markers: ClashMark
       if (!entry) {
         throw new SubconverterCoreError('clash_node_marker_invalid', '订阅转换失败');
       }
-      if (renames.has(marker)) {
+      if (matched.has(marker)) {
         throw new SubconverterCoreError('clash_node_marker_duplicate', '订阅转换失败', {
           sourceIndex: entry.lineIndex,
           nodeIndex: entry.sourcePosition,
@@ -576,23 +643,37 @@ function createMarkerMatcher(config: Record<string, unknown>, markers: ClashMark
         });
       }
 
-      const baseName = node.name.replace(marker, '').trim() || entry.connection.name || entry.connection.server;
-      let cleanName = baseName;
-      for (let suffix = 2; reserved.has(cleanName); suffix++) {
-        cleanName = `${baseName}（${suffix}）`;
-      }
-      reserved.add(cleanName);
-
-      const originals = node.name === entry.labeledName
-        ? [node.name]
-        : [node.name, entry.labeledName];
-      renames.set(marker, { originals, to: cleanName, entry });
+      matched.set(marker, { convertedName: node.name, entry });
       return entry;
+    },
+
+    finalizeNames(orderedMarkers?: readonly string[]): void {
+      renames.clear();
+      const visitOrder = new Set<string>(orderedMarkers ?? []);
+      for (const marker of matched.keys()) {
+        visitOrder.add(marker);
+      }
+      for (const marker of visitOrder) {
+        const record = matched.get(marker);
+        if (!record) continue;
+        const { convertedName, entry } = record;
+        const baseName = convertedName.replace(marker, '').trim() || entry.connection.name || entry.connection.server;
+        let cleanName = baseName;
+        for (let suffix = 2; reserved.has(cleanName); suffix++) {
+          cleanName = `${baseName}（${suffix}）`;
+        }
+        reserved.add(cleanName);
+
+        const originals = convertedName === entry.labeledName
+          ? [convertedName]
+          : [convertedName, entry.labeledName];
+        renames.set(marker, { originals, to: cleanName, entry });
+      }
     },
 
     coverage(sourceText: string): ClashCoverage | null {
       // External provider coverage is unknown, but locally skipped rows are still reported.
-      if (renames.size === 0 && !markers.unverified?.size) return null;
+      if (matched.size === 0 && !markers.unverified?.size) return null;
       const lines = sourceText.split(NODE_LINE_BREAK);
       const missing: ClashMissingSource[] = [];
       let total = 0;
@@ -601,7 +682,7 @@ function createMarkerMatcher(config: Record<string, unknown>, markers: ClashMark
         if (!line.trim()) continue;
         total++;
         const marker = formatClashMarker(markers.prefix, lineIndex + 1);
-        if (renames.has(marker)) continue;
+        if (matched.has(marker)) continue;
 
         const skipped = markers.unverified?.get(lineIndex);
         if (skipped) {
@@ -609,7 +690,7 @@ function createMarkerMatcher(config: Record<string, unknown>, markers: ClashMark
           missing.push({ index: total, name, reason: skipped.reason });
           continue;
         }
-        if (renames.size === 0) continue;
+        if (matched.size === 0) continue;
 
         const fallbackName = markers.entries.get(marker)?.connection.name || `线路 ${total}`;
         missing.push({
@@ -618,11 +699,14 @@ function createMarkerMatcher(config: Record<string, unknown>, markers: ClashMark
         });
       }
 
-      return { total: renames.size > 0 ? total : null, missing };
+      return { total: matched.size > 0 ? total : null, missing };
     },
 
     removeMarkers(document: Document): boolean {
-      if (renames.size === 0) return false;
+      if (matched.size === 0) return false;
+      if (renames.size === 0) {
+        this.finalizeNames();
+      }
 
       visit(document, {
         Scalar(_key, scalar) {
@@ -656,15 +740,15 @@ export function processClashProfile(
   const allowEmptyNodes = options.allowEmptyNodes ?? false;
   const maxAliasCount = options.maxAliasCount ?? 1000;
 
-  const { document, config } = readClashDocument(converted, maxAliasCount);
-  validateClashConfig(config, { allowEmptyNodes, requireRoutingSurface });
-
   const markers = options.clashMarkers;
+  const { document, config } = readClashDocument(converted, maxAliasCount);
+  validateClashConfig(config, { allowEmptyNodes, requireRoutingSurface, markers });
+
   const matcher = markers ? createMarkerMatcher(config, markers) : undefined;
 
   let hasRealNode = false;
   const proxies: unknown[] = Array.isArray(config.proxies) ? config.proxies : [];
-  const indexedProxies: Array<{ order: number; proxy: unknown }> = [];
+  const indexedProxies: Array<{ order: number; marker?: string; proxy: unknown }> = [];
 
   for (const [position, proxy] of proxies.entries()) {
     if (!isRecord(proxy)) {
@@ -686,18 +770,19 @@ export function processClashProfile(
     }
     const matched = matcher.match(convertedNode);
     const restored = restoreProxyFields(proxy, matched.connection, convertedNode);
-    indexedProxies.push({ order: matched.lineIndex, proxy: restored });
+    indexedProxies.push({ order: matched.lineIndex, marker: matched.marker, proxy: restored });
   }
 
-  let nextProxies: unknown[] = indexedProxies.map((item) => item.proxy);
+  let orderedProxies = indexedProxies;
   let reordered = false;
   if (preserveSourceOrder && indexedProxies.length > 1) {
-    const sorted = [...indexedProxies].sort((a, b) => a.order - b.order).map((item) => item.proxy);
-    reordered = sorted.some((item, index) => item !== nextProxies[index]);
+    const sorted = [...indexedProxies].sort((a, b) => a.order - b.order);
+    reordered = sorted.some((item, index) => item !== indexedProxies[index]);
     if (reordered) {
-      nextProxies = sorted;
+      orderedProxies = sorted;
     }
   }
+  const nextProxies: unknown[] = orderedProxies.map((item) => item.proxy);
 
   const providers = config['proxy-providers'];
   hasRealNode ||= hasClashProvider(providers);
@@ -735,6 +820,13 @@ export function processClashProfile(
     validatePartialClashReferences(config);
   }
 
+  // Assign deduplicated display names in final output order (source order when preserveSourceOrder is true).
+  matcher?.finalizeNames(
+    orderedProxies
+      .map((item) => item.marker)
+      .filter((marker): marker is string => marker !== undefined)
+  );
+
   const proxiesChanged = reordered || nextProxies.some((proxy, index) => proxy !== proxies[index]);
   if (proxiesChanged) {
     replaceClashSection(document, 'proxies', nextProxies);
@@ -743,7 +835,8 @@ export function processClashProfile(
     replaceClashSection(document, 'proxy-providers', nextProviders);
   }
 
-  const dnsRemoved = stripDns ? deleteClashSection(document, 'dns') : false;
+  const hadRootMerge = isMap(document.contents) && document.contents.items.some((pair) => isYamlMergeKey(pair.key));
+  const dnsRemoved = stripDns ? stripTopLevelDns(document, maxAliasCount) : false;
   const selectorsChanged = removeDirectFromNodeSelectors(document, config['proxy-groups']);
   const markersRemoved = matcher?.removeMarkers(document) ?? false;
 
@@ -752,6 +845,13 @@ export function processClashProfile(
 
   if (markers && createClashMarkerPresencePattern(markers.prefix).test(result)) {
     throw new SubconverterCoreError('clash_node_marker_in_output', '订阅转换失败');
+  }
+
+  if (stripDns && (dnsRemoved || hadRootMerge || Object.hasOwn(config, 'dns'))) {
+    const { config: verifiedConfig } = readClashDocument(result, maxAliasCount);
+    if (Object.hasOwn(verifiedConfig, 'dns')) {
+      throw new SubconverterCoreError('clash_dns_strip_failed', '订阅转换失败');
+    }
   }
 
   return { body: result, coverage };

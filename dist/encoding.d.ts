@@ -7,4 +7,3 @@ export declare function sanitizeSingleLineText(value: string, maxCodePoints: num
 export declare function sanitizeSurrogates(value: string): string;
 export declare function parseNodeDisplayName(content: string, fallbackName?: string): string;
 export declare function isRecord(value: unknown): value is Record<string, unknown>;
-//# sourceMappingURL=encoding.d.ts.map

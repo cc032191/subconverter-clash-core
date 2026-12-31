@@ -8,4 +8,3 @@ export class SubconverterCoreError extends Error {
         this.details = details;
     }
 }
-//# sourceMappingURL=errors.js.map

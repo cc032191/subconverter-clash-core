@@ -21,4 +21,3 @@ export declare function clashMissingCount(coverage: ClashCoverage | null | undef
  * - Equal missing count or better result may overwrite.
  */
 export declare function evaluateClashCoverageUpdate(existing: ClashCoverage | null | undefined, incoming: ClashCoverage | null | undefined): ClashCoverageDecision;
-//# sourceMappingURL=coverage.d.ts.map

@@ -35,4 +35,3 @@ export function evaluateClashCoverageUpdate(existing, incoming) {
     // Existing coverage was unknown; allow replacement.
     return 'replace';
 }
-//# sourceMappingURL=coverage.js.map

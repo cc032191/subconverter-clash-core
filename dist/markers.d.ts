@@ -12,4 +12,3 @@ export declare function formatMarkedNodeName(baseName: string, prefix: string, o
  * Injects a temporary marker into a share link copy without mutating the original source.
  */
 export declare function injectClashMarkerIntoLink(link: string, type: string, labeledName: string): string;
-//# sourceMappingURL=markers.d.ts.map

@@ -50,4 +50,3 @@ export declare function extractConvertedProxyConnection(proxy: Record<string, un
 export declare function connectionIdentityKey(node: Pick<ParsedSourceConnection, 'type' | 'server' | 'port' | 'credential'>): string;
 export declare function diffConnectionIdentity(expected: Pick<ParsedSourceConnection, 'type' | 'server' | 'port' | 'credential'>, actual: Pick<ParsedSourceConnection, 'type' | 'server' | 'port' | 'credential'>): string[];
 export declare function describeUnverifiedSourceLine(line: string): string;
-//# sourceMappingURL=source.d.ts.map

@@ -73,4 +73,3 @@ export function prepareHysteria2ClashLink(line) {
     }
     return uri.href;
 }
-//# sourceMappingURL=hysteria2.js.map

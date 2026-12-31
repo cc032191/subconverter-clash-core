@@ -1,4 +1,4 @@
-export type SubconverterCoreErrorCode = 'hysteria2_ports_invalid' | 'hysteria2_ports_conflict' | 'hysteria2_url_invalid' | 'clash_source_all_unverified' | 'clash_source_node_invalid' | 'clash_yaml_invalid' | 'clash_structure_invalid' | 'clash_server_blank' | 'clash_no_real_nodes' | 'clash_node_marker_missing' | 'clash_node_marker_invalid' | 'clash_node_marker_duplicate' | 'clash_node_marker_in_output' | 'clash_node_identity_mismatch' | 'clash_partial_references_invalid' | 'clash_alias_error';
+export type SubconverterCoreErrorCode = 'hysteria2_ports_invalid' | 'hysteria2_ports_conflict' | 'hysteria2_url_invalid' | 'clash_source_all_unverified' | 'clash_source_node_invalid' | 'clash_yaml_invalid' | 'clash_structure_invalid' | 'clash_server_blank' | 'clash_no_real_nodes' | 'clash_node_marker_missing' | 'clash_node_marker_invalid' | 'clash_node_marker_duplicate' | 'clash_node_marker_in_output' | 'clash_node_identity_mismatch' | 'clash_partial_references_invalid' | 'clash_dns_strip_failed' | 'clash_alias_error';
 export interface SubconverterCoreErrorDetails {
     /** 0-based index in the source lines array when applicable. */
     sourceIndex?: number;
@@ -13,4 +13,3 @@ export declare class SubconverterCoreError extends Error {
     readonly details?: SubconverterCoreErrorDetails;
     constructor(code: SubconverterCoreErrorCode, message: string, details?: SubconverterCoreErrorDetails);
 }
-//# sourceMappingURL=errors.d.ts.map

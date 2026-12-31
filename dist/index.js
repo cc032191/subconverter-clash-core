@@ -5,4 +5,3 @@ export { SubconverterCoreError } from './errors.js';
 export { firstPortInList, isHysteria2Protocol, normalizePortList, parseHysteria2PortSettings, prepareHysteria2ClashLink, readHysteria2Ports } from './hysteria2.js';
 export { createClashMarkerPattern, createClashMarkerPrefix, createClashMarkerPresencePattern, formatClashMarker, formatMarkedNodeName, injectClashMarkerIntoLink } from './markers.js';
 export { connectionIdentityKey, describeUnverifiedSourceLine, diffConnectionIdentity, extractConvertedProxyConnection, isValidPort, LOCAL_PROXY_TYPES, normalizeHost, normalizeProtocolType, parseBooleanSetting, parseHysteria2Bandwidth, parseHysteria2HopInterval, parseSourceConnection, UDP_DEFAULT_PROTOCOLS } from './source.js';
-//# sourceMappingURL=index.js.map

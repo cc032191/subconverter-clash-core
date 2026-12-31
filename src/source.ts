@@ -126,23 +126,26 @@ export function parseBooleanSetting(value: unknown, allowYesNoOnOff = false): bo
   return undefined;
 }
 
-function readFirstValidBoolean(
+function readExplicitFalsePreferredBoolean(
   source: URLSearchParams | Record<string, unknown>,
   keys: readonly string[],
   allowYesNoOnOff: boolean
 ): boolean | undefined {
+  let sawTrue = false;
   for (const key of keys) {
     if (source instanceof URLSearchParams) {
       for (const value of source.getAll(key)) {
         const parsed = parseBooleanSetting(value, allowYesNoOnOff);
-        if (parsed !== undefined) return parsed;
+        if (parsed === false) return false;
+        if (parsed === true) sawTrue = true;
       }
     } else if (Object.hasOwn(source, key)) {
       const parsed = parseBooleanSetting(source[key], allowYesNoOnOff);
-      if (parsed !== undefined) return parsed;
+      if (parsed === false) return false;
+      if (parsed === true) sawTrue = true;
     }
   }
-  return undefined;
+  return sawTrue ? true : undefined;
 }
 
 function readFirstSetting(
@@ -245,10 +248,10 @@ function extractCommonParameters(
   source: URLSearchParams | Record<string, unknown>,
   tls: boolean
 ): Pick<ParsedSourceConnection, 'udp' | 'skipVerify' | 'ipVersion'> {
-  const udp = readFirstValidBoolean(source, ['udp', 'udp-relay'], true);
+  const udp = readExplicitFalsePreferredBoolean(source, ['udp', 'udp-relay'], true);
 
   const skipVerify = tls
-    ? readFirstValidBoolean(
+    ? readExplicitFalsePreferredBoolean(
         source,
         ['insecure', 'allowInsecure', 'skip-cert-verify', 'skip_cert_verify'],
         false

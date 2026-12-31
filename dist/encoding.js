@@ -91,4 +91,3 @@ export function parseNodeDisplayName(content, fallbackName = '') {
 export function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-//# sourceMappingURL=encoding.js.map

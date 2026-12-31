@@ -64,4 +64,3 @@ export function injectClashMarkerIntoLink(link, type, labeledName) {
     }
     return `${core}#${encodeURIComponent(sanitizeSurrogates(labeledName))}`;
 }
-//# sourceMappingURL=markers.js.map

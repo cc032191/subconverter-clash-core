@@ -98,4 +98,29 @@ describe('encoding and source parsing edge cases', () => {
     expect(parseHysteria2Bandwidth('-1')).toBeUndefined();
     expect(parseHysteria2Bandwidth('bad')).toBeUndefined();
   });
+
+  it('prefers explicit false across conflicting UDP and certificate flags regardless of key order', () => {
+    const makeVmess = (extra: Record<string, unknown>) =>
+      'vmess://' + encodeBase64Utf8(JSON.stringify({
+        v: '2', ps: 'VMessConflict', add: 'vm.example.invalid', port: 443,
+        id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', tls: 'tls', ...extra
+      }));
+
+    expect(parseSourceConnection(makeVmess({ allowInsecure: false, insecure: true }))?.skipVerify).toBe(false);
+    expect(parseSourceConnection(makeVmess({ allowInsecure: true, insecure: false }))?.skipVerify).toBe(false);
+    expect(parseSourceConnection(makeVmess({ allowInsecure: false }))?.skipVerify).toBe(false);
+    expect(parseSourceConnection(makeVmess({ allowInsecure: true }))?.skipVerify).toBe(true);
+    expect(parseSourceConnection(makeVmess({ udp: true, 'udp-relay': false }))?.udp).toBe(false);
+    expect(parseSourceConnection(makeVmess({ udp: false, 'udp-relay': true }))?.udp).toBe(false);
+
+    for (const query of ['udp=0&udp-relay=1', 'udp=1&udp-relay=0', 'udp=1&udp=0', 'udp=unknown&udp-relay=off']) {
+      expect(parseSourceConnection(`vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@a.invalid:443?${query}#V`)?.udp).toBe(false);
+    }
+    expect(parseSourceConnection('vless://aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee@a.invalid:443?udp=1&udp-relay=on#V')?.udp).toBe(true);
+
+    for (const query of ['insecure=1&allowInsecure=0', 'allowInsecure=true&skip-cert-verify=0', 'insecure=1&insecure=0']) {
+      expect(parseSourceConnection(`trojan://secret@a.invalid:443?${query}#T`)?.skipVerify).toBe(false);
+    }
+    expect(parseSourceConnection('trojan://secret@a.invalid:443?insecure=1&allowInsecure=true#T')?.skipVerify).toBe(true);
+  });
 });

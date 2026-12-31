@@ -93,22 +93,27 @@ export function parseBooleanSetting(value, allowYesNoOnOff = false) {
     }
     return undefined;
 }
-function readFirstValidBoolean(source, keys, allowYesNoOnOff) {
+function readExplicitFalsePreferredBoolean(source, keys, allowYesNoOnOff) {
+    let sawTrue = false;
     for (const key of keys) {
         if (source instanceof URLSearchParams) {
             for (const value of source.getAll(key)) {
                 const parsed = parseBooleanSetting(value, allowYesNoOnOff);
-                if (parsed !== undefined)
-                    return parsed;
+                if (parsed === false)
+                    return false;
+                if (parsed === true)
+                    sawTrue = true;
             }
         }
         else if (Object.hasOwn(source, key)) {
             const parsed = parseBooleanSetting(source[key], allowYesNoOnOff);
-            if (parsed !== undefined)
-                return parsed;
+            if (parsed === false)
+                return false;
+            if (parsed === true)
+                sawTrue = true;
         }
     }
-    return undefined;
+    return sawTrue ? true : undefined;
 }
 function readFirstSetting(source, keys) {
     for (const key of keys) {
@@ -207,9 +212,9 @@ function parseEchOptions(uri) {
     return undefined;
 }
 function extractCommonParameters(source, tls) {
-    const udp = readFirstValidBoolean(source, ['udp', 'udp-relay'], true);
+    const udp = readExplicitFalsePreferredBoolean(source, ['udp', 'udp-relay'], true);
     const skipVerify = tls
-        ? readFirstValidBoolean(source, ['insecure', 'allowInsecure', 'skip-cert-verify', 'skip_cert_verify'], false)
+        ? readExplicitFalsePreferredBoolean(source, ['insecure', 'allowInsecure', 'skip-cert-verify', 'skip_cert_verify'], false)
         : undefined;
     const ipRaw = readFirstSetting(source, ['ip-version', 'ip_version', 'ipVersion']);
     const ipVersion = parseIpVersion(ipRaw);
@@ -443,4 +448,3 @@ export function describeUnverifiedSourceLine(line) {
     }
     return `${protocol} 分享链接暂无法核对，请检查端口和链接写法，或重新导出线路`;
 }
-//# sourceMappingURL=source.js.map

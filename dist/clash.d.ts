@@ -5,7 +5,7 @@ import { type ParsedSourceConnection } from './source.js';
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export declare const CLASH_RENDERER_VERSION = 1;
+export declare const CLASH_RENDERER_VERSION = 2;
 export interface UnverifiedClashSource {
     name: string;
     reason: string;
@@ -78,4 +78,3 @@ export interface ClashConversionResult {
 export declare function preserveClashAliases(document: Document, targetNode: Node): void;
 export declare function prepareClashConverterSource(sourceText: string, options?: PrepareClashSourceOptions): PreparedClashSource;
 export declare function processClashProfile(converted: string, options: ProcessClashProfileOptions): ClashConversionResult;
-//# sourceMappingURL=clash.d.ts.map
