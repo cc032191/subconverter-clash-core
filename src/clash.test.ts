@@ -59,6 +59,44 @@ function readMarkedName(line: string): string {
 }
 
 describe('Clash conversion core', () => {
+  it('cleans broken UTF-16 without changing emoji or leaving a marker in the output', () => {
+    const label = '🇭🇰\uD800香港\uDC00';
+    const result = convertSingle('trojan://pw@edge.invalid:443#' + label, ([line]) => {
+      const name = readMarkedName(line!);
+      expect(name).toBe('🇭🇰�香港� ' + fixedPrefix + '1_');
+      return stringifyYaml({
+        proxies: [{ name, type: 'trojan', server: 'edge.invalid', port: 443, password: 'pw' }],
+        rules: ['MATCH,' + name]
+      });
+    });
+    expect(parseYaml(result.body).rules).toEqual(['MATCH,🇭🇰�香港�']);
+    expect(result.body).not.toContain(fixedPrefix);
+  });
+
+  it.each([
+    [true, null, 'clash_structure_invalid'],
+    [true, { type: 'ss' }, 'clash_structure_invalid'],
+    [true, { name: 12 }, 'clash_structure_invalid'],
+    [true, { name: '' }, 'clash_node_count_mismatch'],
+    [true, { name: 'Extra' }, 'clash_node_count_mismatch'],
+    [false, { name: 12 }, 'clash_node_count_mismatch']
+  ] as const)('preserves name versus count error priority (%s, %j)', (requireDirectProxies, extra, code) => {
+    const node = { name: 'A', type: 'trojan', server, port, password: secret };
+    expect(() => processClashProfile(stringifyYaml({ proxies: [node, extra], rules: [] }), {
+      sourceText: '', requireDirectProxies, maxDirectProxies: 1
+    })).toThrowError(expect.objectContaining({ code }));
+  });
+
+  it('checks all direct names before reporting a blank server or duplicate marker', () => {
+    const { clashMarkers } = prepareClashConverterSource('trojan://pw@edge.invalid:443#A', { markerPrefix: fixedPrefix });
+    const node = { name: 'A ' + fixedPrefix + '1_', type: 'trojan', server: 'edge.invalid', port: 443, password: 'pw' };
+    for (const proxies of [[{ ...node, server: '' }, null], [node, { ...node }, { ...node, name: 1 }]]) {
+      expect(() => processClashProfile(stringifyYaml({ proxies, rules: [] }), {
+        sourceText: '', clashMarkers, requireDirectProxies: true
+      })).toThrowError(expect.objectContaining({ code: 'clash_structure_invalid' }));
+    }
+  });
+
   it('exports a positive integer CLASH_RENDERER_VERSION', () => {
     expect(Number.isInteger(CLASH_RENDERER_VERSION)).toBe(true);
     expect(CLASH_RENDERER_VERSION).toBeGreaterThanOrEqual(1);

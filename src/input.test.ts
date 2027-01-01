@@ -37,6 +37,33 @@ describe('saving a list of share links', () => {
     expect(saved[4]?.type).toBe('shadowquic');
   });
 
+  it.each(['支持vless://', '文档%20ss://', '示例 trojan:// （示意）', '格式 hy2://?ports=3000',
+    '协议 SS://、VMess://', '格式 vless://UUID', '文档 ss://example', '参考 ss://%20示例'])(
+    'keeps a protocol mention in the label during storage and conversion: %s', label => {
+      const link = good + ' ' + label;
+      const name = 'Good ' + decodeURIComponent(label);
+      expect(parseNodeSourceForStorage(link)).toMatchObject([{ name, data: link }]);
+      const prepared = prepareClashConverterSource(link, { markerPrefix: prefix });
+      expect(prepared.clashMarkers?.skipped).toBeUndefined();
+      expect(decodeURIComponent(new URL(prepared.sourceText).hash)).toBe('#' + name + ' ' + prefix + '1_');
+    }
+  );
+
+  it.each([
+    'vless://abc@host:443#B',
+    'VMess://' + encodeBase64Utf8(JSON.stringify({ add: 'host', port: 443, id: 'abc' })),
+    'ss://' + encodeBase64Utf8('aes-128-gcm:pw@host:443'),
+    'sudoku://' + encodeBase64Utf8(JSON.stringify({ h: 'host', p: 443, k: 'key' })),
+    'socks5://host:1080', 'hy2://edge.invalid?auth=secret', 'tuic://user@host:443',
+    'hy2://edge.invalid/?sni=example.invalid&auth=secret'
+  ])('still detects a real second link after a label with a protocol mention: %s', second => {
+    const joined = good + ' 支持vless:// ' + second;
+    expect(() => parseNodeSourceForStorage(joined)).toThrow('多条节点链接');
+    const copy = prepareClashConverterSource(good + '\n' + joined);
+    expect(copy.sourceText.split('\n')).toHaveLength(1);
+    expect(copy.clashMarkers?.skipped?.get(1)).toMatchObject({ index: 2, name: '线路 2' });
+  });
+
   it.each([
     'not a link', 'ss://', 'trojan://?sni=host', 'vless://#Empty', 'hy2://private-value@:443',
     'https://example.invalid/sub?token=private-value', 'http://host:8888', 'direct://local',

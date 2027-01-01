@@ -6,7 +6,7 @@ import { type ParsedSourceConnection } from './source.js';
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export declare const CLASH_RENDERER_VERSION = 17;
+export declare const CLASH_RENDERER_VERSION = 18;
 export interface ClashMarkerEntry {
     /** 0-based index in the input line list. */
     lineIndex: number;

@@ -67,11 +67,20 @@ const shareSchemes = ['vmess', 'ssr', ...URL_PROXY_TYPES, ...Object.keys(PROTOCO
 export function hasEmbeddedNodeLink(line) {
     for (let end = line.indexOf('://', line.indexOf('://') + 3); end >= 0; end = line.indexOf('://', end + 3)) {
         const before = line.slice(Math.max(0, end - 32), end).toLowerCase();
-        // A label ending in "w" followed by an SS link also spells "wss://".
-        if (before.endsWith('wss') && !parseSourceConnection(line.slice(end - 2)))
+        if (!shareSchemes.some(scheme => before.endsWith(scheme)))
             continue;
-        if (shareSchemes.some(scheme => before.endsWith(scheme)))
+        // A label may mention a scheme ("支持 vless://") without a second connection.
+        const next = line.indexOf('://', end + 3);
+        const tail = /^[^\s#?]+(?:\?[^\s#]*)?/.exec(line.slice(end + 3, next < 0 ? undefined : next))?.[0];
+        if (!tail)
+            continue;
+        // A label ending in "w" followed by an SS link also spells "wss://".
+        if (!before.endsWith('wss') && (/^[^?]*(?:@|:\d)/.test(tail) || /[?&]auth=./i.test(tail)))
             return true;
+        // VMess, SSR, legacy SS and Sudoku can hide the entire endpoint in Base64.
+        if (shareSchemes.some(scheme => before.endsWith(scheme) && parseSourceConnection(scheme + '://' + tail))) {
+            return true;
+        }
     }
     return false;
 }

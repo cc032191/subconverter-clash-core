@@ -1,6 +1,8 @@
-# Bot 与 SubHub 对接说明（v1.3.0）
+# Bot 与 SubHub 对接说明（v1.3.1）
 
-在各自项目中将依赖改为 `"subconverter-clash-core": "github:cc032191/subconverter-clash-core#v1.3.0"`，同步更新锁文件。
+在各自项目中将依赖改为 `"subconverter-clash-core": "github:cc032191/subconverter-clash-core#v1.3.1"`，同步更新锁文件。
+
+从 v1.3.0 升级时，调用接口保持不变。备注中单独出现“支持 vless://”等文字可以正常保存和转换。检测到同一行粘贴两条节点时，保存仍提示行号，转换仍跳过该行。缓存键请使用导出的渲染版本，让旧配置重新生成。
 
 **升级依赖时一起改保存和转换两个入口。** 保存只检查分享链接的基本格式，Clash 转换单独判断哪些节点可以交付。用 `clashMarkers.entries` 构造数据库记录会漏存节点。两处都无需传入 `unverifiedBehavior`。
 
@@ -45,7 +47,7 @@ const result = processClashProfile(converted, {
 | 转换器又漏掉了部分节点 | 与本地跳过项合并，按原始顺序记录在 `result.coverage.missing` |
 | 转换器改错凭据、地址、端口或证书指纹，或返回损坏的配置 | 拒绝该转换结果，不覆盖正常成品 |
 
-`prepared.clashMarkers?.skipped` 按从 0 起算的原始行号索引。每项含 `code`、`protocol`、`index`、`name` 和 `reason`。最终覆盖率的 `total` 含跳过项，`missing[].index` 是从 1 起算的原始节点序号。转换器遗漏的条目可能没有 `reason`。不要重复累加两个列表。使用 `CLASH_RENDERER_VERSION`（本次为 17）参与缓存键，保持同版本完整缓存和更好部分缓存的保护。
+`prepared.clashMarkers?.skipped` 按从 0 起算的原始行号索引。每项含 `code`、`protocol`、`index`、`name` 和 `reason`。最终覆盖率的 `total` 含跳过项，`missing[].index` 是从 1 起算的原始节点序号。转换器遗漏的条目可能没有 `reason`。不要重复累加两个列表。使用 `CLASH_RENDERER_VERSION`（本次为 18）参与缓存键，保持同版本完整缓存和更好部分缓存的保护。
 
 ## 两个项目分别要改的地方
 

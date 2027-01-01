@@ -47,7 +47,7 @@ Update both call sites before switching the GitHub tag.
 - Call `prepareClashConverterSource(sourceText)` and handle preparation errors before calling the converter. Remove `unverifiedBehavior`, `UnverifiedClashSource`, `clashMarkers.unverified` and handling of `clash_source_all_unverified`. Only `markerPrefix` remains in the preparation options for deterministic tests.
 - If you used the v1.1.0 routing audit, remove `auditClashRouting`, the `ClashRouting*` types, `routingSafety`, `routingPreset`, `protectedGroups`, `routingIssues` and handling of `clash_routing_unsafe`.
 - If you read `ParsedSourceConnection.hysteria2Ports`, use `parseHysteria2PortSettings(line)?.ports` instead.
-- Include `CLASH_RENDERER_VERSION` (now `17`), certificate options and template revision in cache keys.
+- Include `CLASH_RENDERER_VERSION` (now `18`), certificate options and template revision in cache keys.
 
 ### Fixed Clash processing
 
@@ -98,7 +98,7 @@ npm run verify   # typecheck + unit tests + build dist/
 ```json
 {
   "dependencies": {
-    "subconverter-clash-core": "github:cc032191/subconverter-clash-core#v1.3.0"
+    "subconverter-clash-core": "github:cc032191/subconverter-clash-core#v1.3.1"
   }
 }
 ```
