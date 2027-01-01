@@ -3,7 +3,6 @@ export { parseNodeSourceForStorage, type NodeSourceRow } from './input.js';
 export {
   CLASH_RENDERER_VERSION,
   prepareClashConverterSource,
-  preserveClashAliases,
   processClashProfile,
   type ClashConversionResult,
   type ClashMarkerEntry,

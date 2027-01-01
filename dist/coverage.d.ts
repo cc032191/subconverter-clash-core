@@ -11,7 +11,7 @@ export interface ClashCoverage {
 export type ClashCoverageDecision = 'replace' | 'keep_complete' | 'keep_better_partial';
 /**
  * Counts how many source lines are missing in a stored/produced coverage record.
- * Returns `null` when total coverage is unknown (e.g. external proxy-providers with no inline nodes).
+ * Historical cache entries can have unknown coverage, represented by a null total.
  */
 export declare function clashMissingCount(coverage: ClashCoverage | null | undefined): number | null;
 /**

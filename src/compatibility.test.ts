@@ -10,12 +10,12 @@ import {
 } from './index.js';
 
 const base = 'hy2://pw@edge.invalid:443?';
-function render(sourceText: string, fields: object, restoreInsecure = false) {
+function render(sourceText: string, fields: object) {
   const marked = prepareClashConverterSource(sourceText);
   const name = parseNodeDisplayName(marked.sourceText);
   const proxy = { name, type: 'hysteria2', server: 'edge.invalid', port: 443, password: 'pw', ...fields };
   const result = processClashProfile(stringify({ proxies: [proxy], rules: ['MATCH,' + name] }), {
-    sourceText, clashMarkers: marked.clashMarkers, restoreInsecure
+    sourceText, clashMarkers: marked.clashMarkers
   });
   return { proxy: parse(result.body).proxies[0] };
 }
@@ -76,8 +76,7 @@ describe('minimal compatibility corrections', () => {
     const source = 'trojan://pw@edge.invalid:443?insecure=1#Test';
     expect(render(source, { type: 'trojan' }).proxy).not.toHaveProperty('skip-cert-verify');
     expect(render(source, { type: 'trojan', 'skip-cert-verify': false }).proxy['skip-cert-verify']).toBe(false);
-    const optIn = render(source, { type: 'trojan' }, true);
-    expect(optIn.proxy['skip-cert-verify']).toBe(true);
+    expect(render(source, { type: 'trojan', 'skip-cert-verify': true }).proxy['skip-cert-verify']).toBe(true);
     const reality = 'vless://abc@edge.invalid:443?security=reality&allowInsecure=1&insecure=0#Test';
     const fixed = render(reality, { type: 'vless', uuid: 'abc', 'skip-cert-verify': true });
     expect(fixed.proxy['skip-cert-verify']).toBe(false);

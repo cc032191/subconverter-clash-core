@@ -73,14 +73,10 @@ describe('Clash selector cleanup', () => {
       expect.objectContaining({ code: 'clash_no_real_nodes' }));
   });
 
-  it('keeps provider choices and drops a removed default without inventing a replacement', () => {
-    const group = select('📲 电报信息', ['DIRECT'], { use: ['Pool'], 'default-selected': 'DIRECT' });
-    const result = check({
-      'proxy-groups': [group],
-      'proxy-providers': { Pool: { type: 'inline', payload: [node] } },
-      rules: ['MATCH,📲 电报信息']
-    });
-    expect(parse(result.body)['proxy-groups']).toEqual([select('📲 电报信息', [], { use: ['Pool'] })]);
+  it('keeps a dynamic top-level selector and drops an unusable default', () => {
+    const group = select('📲 电报信息', ['DIRECT'], { 'include-all-proxies': true, 'default-selected': 'DIRECT' });
+    const result = check({ 'proxy-groups': [group], rules: ['MATCH,📲 电报信息'] });
+    expect(parse(result.body)['proxy-groups']).toEqual([select('📲 电报信息', [], { 'include-all-proxies': true })]);
   });
 
   it('keeps a real proxy with a direct-looking name', () => {

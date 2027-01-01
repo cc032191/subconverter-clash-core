@@ -1,8 +1,16 @@
-# Bot 与 SubHub 对接说明（v1.3.1）
+# Bot 与 SubHub 对接说明（v2.0.0）
 
-在各自项目中将依赖改为 `"subconverter-clash-core": "github:cc032191/subconverter-clash-core#v1.3.1"`，同步更新锁文件。
+在各自项目中将依赖改为 `"subconverter-clash-core": "github:cc032191/subconverter-clash-core#v2.0.0"`，同步更新锁文件。
 
-从 v1.3.0 升级时，调用接口保持不变。备注中单独出现“支持 vless://”等文字可以正常保存和转换。检测到同一行粘贴两条节点时，保存仍提示行号，转换仍跳过该行。缓存键请使用导出的渲染版本，让旧配置重新生成。
+## 从 1.x 迁移到 2.0
+
+1. 主备转换器都应输出顶层 `proxies` 列表，关闭 `provider=true`。只要顶层出现 `proxy-providers`，无论是 HTTP、文件、内联节点还是混合配置，整份配置均返回 `clash_structure_invalid`。策略组也不能通过非空 `use` 或 `include-all-providers: true` 引用节点提供者。ACL4SSR 的 `rule-providers` 分流规则不受影响。
+2. 删除 `restoreInsecure` 参数。核心库不会主动打开跳过证书验证。官方已经开启时保留，但原始链接明确要求校验证书时依然强制校验。
+3. 移除 `preserveClashAliases` 的导入和调用。新版使用普通对象处理 YAML，先解析合并键和长整数，再删除顶层 DNS。输出的注释、缩进、引号、锚点名称可能变化。循环引用、别名超限、未解析的引用及有歧义的字面量 `<<` 键会触发 `clash_yaml_invalid`。清理旧的 `clash_alias_error`、`clash_dns_strip_failed` 分支。
+4. **Bot** 在 `services/clash-notice-groups.ts` 和 `services/accelerator-clash.ts` 去掉旧引用辅助函数。下发个人公告时按原有策略选组，创建新组和新成员数组，只替换目标组，保留其首选项。不要将个人到期信息写入共享缓存。预览改为读取顶层节点，更新提供者相关用例。
+5. **SubHub** 继续使用 `transformSections` 插入提示。回调收到按条目复制的节点和策略组，需要返回改动的数组。纯提示订阅继续传空来源、`proxies: []` 和 `allowEmptyNodes: true`。保留对主备转换失败及已有缓存的处理。
+
+升级时让渲染版本 19 进入缓存键。请用普通订阅、个人公告、部分缺失和主备切换分别验收。旧缓存的未知覆盖率仍可交给 `evaluateClashCoverageUpdate` 比较。
 
 **升级依赖时一起改保存和转换两个入口。** 保存只检查分享链接的基本格式，Clash 转换单独判断哪些节点可以交付。用 `clashMarkers.entries` 构造数据库记录会漏存节点。两处都无需传入 `unverifiedBehavior`。
 
@@ -47,7 +55,7 @@ const result = processClashProfile(converted, {
 | 转换器又漏掉了部分节点 | 与本地跳过项合并，按原始顺序记录在 `result.coverage.missing` |
 | 转换器改错凭据、地址、端口或证书指纹，或返回损坏的配置 | 拒绝该转换结果，不覆盖正常成品 |
 
-`prepared.clashMarkers?.skipped` 按从 0 起算的原始行号索引。每项含 `code`、`protocol`、`index`、`name` 和 `reason`。最终覆盖率的 `total` 含跳过项，`missing[].index` 是从 1 起算的原始节点序号。转换器遗漏的条目可能没有 `reason`。不要重复累加两个列表。使用 `CLASH_RENDERER_VERSION`（本次为 18）参与缓存键，保持同版本完整缓存和更好部分缓存的保护。
+`prepared.clashMarkers?.skipped` 按从 0 起算的原始行号索引。每项含 `code`、`protocol`、`index`、`name` 和 `reason`。最终覆盖率的 `total` 含跳过项，`missing[].index` 是从 1 起算的原始节点序号。转换器遗漏的条目可能没有 `reason`。不要重复累加两个列表。使用 `CLASH_RENDERER_VERSION`（本次为 19）参与缓存键，保持同版本完整缓存和更好部分缓存的保护。
 
 ## 两个项目分别要改的地方
 

@@ -1,5 +1,5 @@
 export { parseNodeSourceForStorage, type NodeSourceRow } from './input.js';
-export { CLASH_RENDERER_VERSION, prepareClashConverterSource, preserveClashAliases, processClashProfile, type ClashConversionResult, type ClashMarkerEntry, type ClashMarkers, type SkippedClashSource, type ClashSectionTransform, type ClashTransformedSections, type PrepareClashSourceOptions, type PreparedClashSource, type ProcessClashProfileOptions } from './clash.js';
+export { CLASH_RENDERER_VERSION, prepareClashConverterSource, processClashProfile, type ClashConversionResult, type ClashMarkerEntry, type ClashMarkers, type SkippedClashSource, type ClashSectionTransform, type ClashTransformedSections, type PrepareClashSourceOptions, type PreparedClashSource, type ProcessClashProfileOptions } from './clash.js';
 export { clashMissingCount, evaluateClashCoverageUpdate, type ClashCoverage, type ClashCoverageDecision, type ClashMissingSource } from './coverage.js';
 export { decodeBase64Utf8, encodeBase64UrlUtf8, encodeBase64Utf8, NODE_LINE_BREAK, parseNodeDisplayName, safeDecodeURIComponent, sanitizeSingleLineText, sanitizeSurrogates } from './encoding.js';
 export { SubconverterCoreError, type SubconverterCoreErrorCode, type SubconverterCoreErrorDetails } from './errors.js';

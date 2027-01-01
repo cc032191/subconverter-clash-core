@@ -1,5 +1,5 @@
 export { parseNodeSourceForStorage } from './input.js';
-export { CLASH_RENDERER_VERSION, prepareClashConverterSource, preserveClashAliases, processClashProfile } from './clash.js';
+export { CLASH_RENDERER_VERSION, prepareClashConverterSource, processClashProfile } from './clash.js';
 export { clashMissingCount, evaluateClashCoverageUpdate } from './coverage.js';
 export { decodeBase64Utf8, encodeBase64UrlUtf8, encodeBase64Utf8, NODE_LINE_BREAK, parseNodeDisplayName, safeDecodeURIComponent, sanitizeSingleLineText, sanitizeSurrogates } from './encoding.js';
 export { SubconverterCoreError } from './errors.js';

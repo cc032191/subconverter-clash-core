@@ -38,7 +38,13 @@ The caller handles network access and caching. Send only `prepared.sourceText` t
 
 - A link that still cannot be verified after supported repairs is omitted from the temporary copy. `clashMarkers.skipped` is an optional map keyed by zero-based line index. Each value has `index`, `name`, `code`, `protocol` and `reason`. No mode selection is required.
 - If all node lines are unusable, preparation throws the first specific `SubconverterCoreError` before calling the converter. `details.sourceIndex` counts physical lines from zero and `details.nodeIndex` counts nodes from one. Blank input remains available to callers rendering notice-only profiles.
-- `coverage.missing` combines local skips and converter omissions in original node order. Local skips include a reason. An external provider may leave the total unknown. Marker, identity, certificate pin and YAML validation failures in the returned profile still reject the whole result.
+- `coverage.missing` combines local skips and converter omissions in original node order. Local skips include a reason. Marker, identity, certificate pin and YAML validation failures in the returned profile still reject the whole result.
+
+### Upgrading to v2.0.0
+
+- Request standard Clash output with a top-level `proxies` list. Omit `provider=true` on both primary and fallback converters. The core rejects any top-level `proxy-providers` key, including mixed profiles, and provider group references with `clash_structure_invalid`. Routing lists in `rule-providers` remain supported.
+- Remove `restoreInsecure` and imports of `preserveClashAliases`. The core processes plain YAML values. For subscription notices, use `transformSections` with independent list copies or update the final groups at delivery time. Keep personal notices out of shared cache entries.
+- Merges are resolved on input. The output may change formatting, comments and anchor names. Invalid references, cycles, excessive aliases and ambiguous literal `<<` keys raise `clash_yaml_invalid`. Remove handlers for `clash_alias_error` and `clash_dns_strip_failed`. Keep the existing cache decision helper for historical records with unknown totals.
 
 ### Migrating older callers
 
@@ -47,7 +53,7 @@ Update both call sites before switching the GitHub tag.
 - Call `prepareClashConverterSource(sourceText)` and handle preparation errors before calling the converter. Remove `unverifiedBehavior`, `UnverifiedClashSource`, `clashMarkers.unverified` and handling of `clash_source_all_unverified`. Only `markerPrefix` remains in the preparation options for deterministic tests.
 - If you used the v1.1.0 routing audit, remove `auditClashRouting`, the `ClashRouting*` types, `routingSafety`, `routingPreset`, `protectedGroups`, `routingIssues` and handling of `clash_routing_unsafe`.
 - If you read `ParsedSourceConnection.hysteria2Ports`, use `parseHysteria2PortSettings(line)?.ports` instead.
-- Include `CLASH_RENDERER_VERSION` (now `18`), certificate options and template revision in cache keys.
+- Include `CLASH_RENDERER_VERSION` (now `19`), conversion settings and template revision in cache keys.
 
 ### Fixed Clash processing
 
@@ -65,7 +71,7 @@ The 🎯 全球直连 group, other selectors, empty fallbacks and routing rules 
 - Hysteria2 accepts `ports` alongside `mport`, allows equivalent duplicates and removes empty placeholders and a single trailing comma from query port lists on the temporary copy. Conflicting, out-of-range or reversed values skip that node. It supports `?auth=` when userinfo is omitted and prefers `hop_interval` over `hopInterval`.
 - Hysteria2 query credentials with literal semicolons are escaped on the temporary copy. Converter-provided `ports` and `fingerprint` pass through untouched. The core restores or normalizes `hop-interval` (e.g. `15s-30s` to `15-30`) only when the converter outputs a valid `ports` list. Otherwise it preserves the original field or its absence. Bandwidth normalization is independent of port hopping and preserves valid rates such as `100Mbps`.
 - For Hysteria2, blank `pinSHA256` and `fingerprint` placeholders are removed before conversion. As in subconverter-ng 0.20.0, a nonempty `pinSHA256` takes precedence over `fingerprint`. All nonempty values of the selected key must represent the same SHA-256 digest (64 hexadecimal digits, optionally colon-separated in byte pairs). Invalid or conflicting values skip that node with `hysteria2_pin_invalid` or `hysteria2_pin_conflict`. A missing, malformed or changed pin in the converted YAML still fails verification with `clash_node_identity_mismatch`.
-- Certificate verification keeps the converter's setting for positive skip requests by default. Explicit verification wins over conflicting flags, including VLESS Reality. The converter may still output `skip-cert-verify: true`. For trusted legacy sources only, `restoreInsecure: true` can re-enable restoration of an explicit positive skip flag. This weakens server authentication.
+- The core never turns on `skip-cert-verify`. It retains a converter-supplied `true` unless the link explicitly requires verification. Explicit verification wins over conflicting flags, including VLESS Reality.
 
 ## Features
 
@@ -73,8 +79,8 @@ The 🎯 全球直连 group, other selectors, empty fallbacks and routing rules 
    - **Hysteria2 multi-port normalization**: splits authority port ranges (e.g. `:20000-20100`) into first fixed port + `?mport=20000-20100`, defaults omitted ports to `:443` per the Hysteria2 URI specification, and rejects invalid or conflicting port ranges.
    - **Digit-only Clash temporary markers**: tags links with `_<15-digit>_<index>_` (ASCII-letter free) so ACL4SSR region/streaming/multiplier regexes never misclassify nodes.
 2. **Clash YAML validation & parameter restoration**
-   - Validates YAML syntax, structure, duplicate names, explicit non-blank remote servers, and group/provider references (preserving YAML anchors and aliases).
-   - **Strips top-level `dns`** by default so Clash / Mihomo clients manage DNS natively while preserving external alias references.
+   - Validates YAML syntax, structure, duplicate names, explicit non-blank remote servers and group references.
+   - **Strips top-level `dns`** by default, including inherited DNS. Values shared with other sections are preserved.
    - Verifies per-node connection identity (protocol, normalized host/IPv6, port, credentials) and computes missing-line coverage.
    - **UDP compatibility** preserves the converter's `udp` field exactly for Hysteria, Hysteria2, TUIC, ShadowQUIC and Sudoku, including when the field is absent. For other protocols the core honors explicit `udp` / `udp-relay` values from source links. Only SS, SSR, VMess, VLESS, Trojan and AnyTLS get `udp: true` when both the link and converter omit it.
    - Reads certificate preferences from `insecure`, `allowInsecure`, `skip-cert-verify` and `skip_cert_verify` with explicit verification taking priority.
@@ -98,7 +104,7 @@ npm run verify   # typecheck + unit tests + build dist/
 ```json
 {
   "dependencies": {
-    "subconverter-clash-core": "github:cc032191/subconverter-clash-core#v1.3.1"
+    "subconverter-clash-core": "github:cc032191/subconverter-clash-core#v2.0.0"
   }
 }
 ```

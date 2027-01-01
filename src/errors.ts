@@ -15,9 +15,7 @@ export type SubconverterCoreErrorCode =
   | 'clash_node_marker_duplicate'
   | 'clash_node_marker_in_output'
   | 'clash_node_identity_mismatch'
-  | 'clash_partial_references_invalid'
-  | 'clash_dns_strip_failed'
-  | 'clash_alias_error';
+  | 'clash_partial_references_invalid';
 
 export interface SubconverterCoreErrorDetails {
   /** 0-based index in the source lines array when applicable. */

@@ -1,4 +1,3 @@
-import { type Document, type Node } from 'yaml';
 import type { ClashCoverage, ClashMissingSource } from './coverage.js';
 import { type SubconverterCoreErrorCode } from './errors.js';
 import { type ParsedSourceConnection } from './source.js';
@@ -6,7 +5,7 @@ import { type ParsedSourceConnection } from './source.js';
  * Bump this version whenever core Clash rendering/post-processing semantics change
  * so both consumers automatically invalidate cached Clash profiles.
  */
-export declare const CLASH_RENDERER_VERSION = 18;
+export declare const CLASH_RENDERER_VERSION = 19;
 export interface ClashMarkerEntry {
     /** 0-based index in the input line list. */
     lineIndex: number;
@@ -37,8 +36,6 @@ export interface PrepareClashSourceOptions {
     markerPrefix?: string;
 }
 export interface ProcessClashProfileOptions {
-    /** Allow an explicit source flag to enable skip-cert-verify even if the converter did not. */
-    restoreInsecure?: boolean;
     /** Original raw source text before filtering or marking. Only empty input permits a notice-only profile. */
     sourceText: string;
     /** Markers produced by `prepareClashConverterSource`. */
@@ -61,12 +58,7 @@ export interface ProcessClashProfileOptions {
      * Defaults to `false`.
      */
     allowEmptyNodes?: boolean;
-    /**
-     * Require top-level `proxies` to be an array containing at least one verified real proxy
-     * (unless `allowEmptyNodes` is true). External or inline `proxy-providers` alone do not
-     * satisfy this check, and YAML merge entries (`<<:`) inside `proxies` are materialized.
-     * Defaults to `false`.
-     */
+    /** Require an explicit proxies array and report missing entries as a count mismatch. */
     requireDirectProxies?: boolean;
     /**
      * Optional upper bound on top-level `proxies` entries. Throws `clash_node_count_mismatch`
@@ -94,10 +86,5 @@ export interface ClashConversionResult {
     body: string;
     coverage: ClashCoverage | null;
 }
-/**
- * Materializes any YAML aliases that reference anchors inside `targetNode`
- * before mutating or deleting `targetNode` in the document.
- */
-export declare function preserveClashAliases(document: Document, targetNode: Node): void;
 export declare function prepareClashConverterSource(sourceText: string, options?: PrepareClashSourceOptions): PreparedClashSource;
 export declare function processClashProfile(converted: string, options: ProcessClashProfileOptions): ClashConversionResult;

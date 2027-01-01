@@ -151,14 +151,11 @@ describe('preparing a partially usable source for Clash', () => {
     expect(() => processClashProfile('proxies: []\nrules: []', opts)).toThrow();
   });
 
-  it('preserves local omissions when external providers hide the rest of the coverage', () => {
+  it('rejects a provider-only response even when some input was skipped locally', () => {
     const sourceText = badPin + '\n' + good;
     const { clashMarkers } = prepareClashConverterSource(sourceText);
     const external = { type: 'http', url: 'https://provider.invalid/list' };
-    const result = processClashProfile(stringify({ 'proxy-providers': { Pool: external }, rules: ['MATCH,DIRECT'] }),
-      { sourceText, clashMarkers });
-    expect(result.coverage).toEqual({ total: null, missing: [
-      { index: 1, name: 'Bad pin', reason: expect.stringContaining('指纹') }
-    ] });
+    expect(() => processClashProfile(stringify({ 'proxy-providers': { Pool: external }, rules: ['MATCH,DIRECT'] }),
+      { sourceText, clashMarkers })).toThrowError(expect.objectContaining({ code: 'clash_structure_invalid' }));
   });
 });
